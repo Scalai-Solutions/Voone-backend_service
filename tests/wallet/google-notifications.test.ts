@@ -133,3 +133,92 @@ describe("Google Wallet notifications", () => {
     });
   });
 });
+
+describe("Google Wallet: the alert for earning points or moving up a tier", () => {
+  beforeEach(() => {
+    request.mockReset();
+  });
+
+  /** The object as Google holds it before the patch, then the patch's own answer. */
+  const patchAgainst = async (
+    existing: Record<string, unknown>,
+    patch: Record<string, unknown>
+  ): Promise<Record<string, unknown> | undefined> => {
+    const { patchObject } = await import("../../src/wallet/providers/google/objectService");
+
+    request.mockResolvedValueOnce(existing);
+    request.mockResolvedValueOnce({});
+
+    await patchObject("issuer.member_1", patch);
+
+    const sent = request.mock.calls.find(([, options]) => options?.method === "PATCH");
+
+    return sent?.[1].body as Record<string, unknown> | undefined;
+  };
+
+  const held = (balance: string, tier?: string) => ({
+    loyaltyPoints: { label: "Puntos", balance: { string: balance } },
+    textModulesData: tier ? [{ id: "tier", header: "Nivel", body: tier }] : []
+  });
+
+  it("asks Google to notify when the balance goes up", async () => {
+    const body = await patchAgainst(held("500", "Bronce"), {
+      loyaltyPointsBalance: 1000,
+      tier: "Bronce",
+      notifyOnRise: true
+    });
+
+    expect(body?.notifyPreference).toBe("notifyOnUpdate");
+  });
+
+  it("asks Google to notify when the tier changes, even at the same balance", async () => {
+    const body = await patchAgainst(held("500", "Bronce"), {
+      loyaltyPointsBalance: 500,
+      tier: "Plata",
+      notifyOnRise: true
+    });
+
+    expect(body?.notifyPreference).toBe("notifyOnUpdate");
+  });
+
+  it.each([
+    ["the balance is unchanged (a refresh or a layout change)", "500", 500],
+    ["the balance goes down (a correction or a voided visit)", "500", 300]
+  ])("stays silent when %s", async (_label, before, after) => {
+    const body = await patchAgainst(held(before, "Bronce"), {
+      loyaltyPointsBalance: after,
+      tier: "Bronce",
+      notifyOnRise: true
+    });
+
+    expect(body).not.toHaveProperty("notifyPreference");
+  });
+
+  it("stays silent when the card holds nothing to compare against", async () => {
+    // A card with no recorded balance or tier is being filled in, not earned on.
+    const body = await patchAgainst(
+      { textModulesData: [] },
+      { loyaltyPointsBalance: 500, tier: "Bronce", notifyOnRise: true }
+    );
+
+    expect(body).not.toHaveProperty("notifyPreference");
+  });
+
+  it("never notifies unless the caller asked for it", async () => {
+    const body = await patchAgainst(held("500", "Bronce"), {
+      loyaltyPointsBalance: 1000,
+      tier: "Plata"
+    });
+
+    expect(body).not.toHaveProperty("notifyPreference");
+  });
+
+  it("reads a balance Google stored as a number as well as a string", async () => {
+    const body = await patchAgainst(
+      { loyaltyPoints: { balance: { int: 500 } }, textModulesData: [] },
+      { loyaltyPointsBalance: 900, notifyOnRise: true }
+    );
+
+    expect(body?.notifyPreference).toBe("notifyOnUpdate");
+  });
+});

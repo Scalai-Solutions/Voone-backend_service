@@ -122,4 +122,11 @@ export type LoyaltyObjectPatch = Partial<
   history?: LoyaltyOptionalModuleInput | null;
   savings?: LoyaltyOptionalModuleInput | null;
   notify?: boolean;
+  /**
+   * Ask Google to notify the member, but only when this patch RAISES their points or moves their
+   * tier compared with what the object holds. The balance is read anyway before a patch, so a sync
+   * that changes nothing (a card refresh, a layout change, a void that lowers the balance) stays
+   * silent, and so does the first patch of a card that has nothing to compare against.
+   */
+  notifyOnRise?: boolean;
 };

@@ -142,6 +142,10 @@ export class GoogleWalletProvider extends BaseWalletProvider {
       loyaltyPointsBalance: card.points,
       tier: card.tier,
       state: "ACTIVE",
+      // The member's alert for earning points or moving up a tier, as Apple's points and tier fields
+      // give on the lock screen. Only when the balance or tier is higher than the object holds, so
+      // a refresh, a correction or a void stays silent. Google caps these at three a day per pass.
+      notifyOnRise: true,
       // Every sync, so a pass issued with the long code as its number picks up the short one.
       ...this.toMemberNumber(card)
     });
