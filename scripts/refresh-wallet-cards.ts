@@ -15,14 +15,32 @@
  *   npm run wallet:refresh-cards -- --apply               # actually sync
  *   npm run wallet:refresh-cards -- --clinic <id> --apply
  *
- * Needs the production environment (database, wallet credentials, queue). Run it where the
- * backend runs, not against a developer's `.env`, or it will sync real members' cards.
+ * Needs the production environment (database, wallet credentials, queue). Never run it against a
+ * developer's `.env`, or it will sync real members' cards.
+ *
+ * From a laptop with `railway run --service voone-backend -- ...` (a dry run needs nothing more):
+ *  - Production's queue is Redis on Railway's private network, which a laptop cannot reach. Apply
+ *    with `WALLET_SYNC_MODE=inline` to run the syncs in this process instead; the script waits for
+ *    them to finish before it exits.
+ *  - The database pooler is shared with the live backend (Supabase session mode, 15 clients). A
+ *    laptop process opens more connections than that by default, and the live service then fails
+ *    requests, the Apple pass downloads first. Cap it: `?connection_limit=3&pool_timeout=120` on
+ *    DATABASE_URL.
+ *  - Node gives each connection attempt 250 ms, too little from some networks: Google calls fail
+ *    with "fetch failed" (ETIMEDOUT) while curl works. Set
+ *    `NODE_OPTIONS=--network-family-autoselection-attempt-timeout=5000`.
+ *
+ *   railway run --service voone-backend -- sh -c 'export \
+ *     DATABASE_URL="${DATABASE_URL}?connection_limit=3&pool_timeout=120" \
+ *     WALLET_SYNC_MODE=inline \
+ *     NODE_OPTIONS=--network-family-autoselection-attempt-timeout=5000; \
+ *     exec npx tsx scripts/refresh-wallet-cards.ts --apply'
  */
 
 import "dotenv/config";
 
 import { prisma } from "../src/infrastructure/database/prisma-client";
-import { refreshClinicCards } from "../src/modules/wallet-refresh/clinic-card-refresh";
+import { refreshClinicCards, walletQueue } from "../src/modules/wallet-refresh/clinic-card-refresh";
 
 const args = process.argv.slice(2);
 const apply = args.includes("--apply");
@@ -73,4 +91,9 @@ main()
     console.error("Wallet card refresh failed:", error instanceof Error ? error.name : error);
     process.exitCode = 1;
   })
-  .finally(() => prisma.$disconnect());
+  .finally(async () => {
+    // Waits for syncs still running (the inline queue starts them and does not wait) and closes the
+    // queue's Redis connection, which would otherwise keep this process alive for good.
+    if (apply) await walletQueue()?.close();
+    await prisma.$disconnect();
+  });
