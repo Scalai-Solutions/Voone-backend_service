@@ -395,32 +395,58 @@ const toGoogleMessage = (message: LoyaltyMessageInput): GoogleMessage => ({
 });
 
 /**
- * Production detailsTemplateOverride field paths, in display order.
+ * The ids of the class links that have a fixed place in the details view. Every other link is one
+ * of the clinic's own buttons (plus "web"), and they share the "buttons" place, in the order given.
+ */
+export const CATALOGUE_LINK_ID = "catalogue";
+export const CONTACT_LINK_IDS = ["call", "message"] as const;
+
+/**
+ * Production detailsTemplateOverride field paths, in display order: the order the Voone team asked
+ * for ("Order and copy", point 1). Google lists a link as an item like any other, so the clinic's
+ * buttons sit in the middle and call / write sit after the messages.
+ *
+ * Absent items are skipped by Google: a per-member module that is not on the object (a pending x2,
+ * a member with no referral link, no history), a link the class does not carry (a clinic with no
+ * phone, no live programme) or a message nobody sent simply do not render.
+ *
+ * No "Centro" row (the programme's name is on the card already) and no "Nombre de miembro" row (the
+ * name is on the front); the member number is under the QR on the front, once.
+ *
  * Shared with scripts so one-off class patches stay in sync with the builder.
  */
-export const PRODUCTION_DETAILS_TEMPLATE_FIELD_PATHS = [
-  "class.textModulesData['clinic']",
-  // No member number here or as object.accountId: it is under the QR on the front, once.
-  "object.textModulesData['member_since']",
-  "object.textModulesData['rewards']",
-  // Per member: a pending x2 (a waiting double-points perk). Absent from the
-  // object when nothing is pending, where the item simply does not render.
-  "object.textModulesData['boost']",
-  // Per member: the benefits of their current tier, for a clinic whose programme owns them.
-  // Absent from the object of any other clinic, where the item simply does not render.
-  "object.textModulesData['tierbenefits']",
-  // Per member: the code and sign-up link to recommend the clinic. Absent from the object when
-  // the card has no share link, where the item simply does not render.
-  "object.textModulesData['referral']",
-  // Per member: the latest movements, newest first. Absent from the object of a member with none,
-  // where the item simply does not render.
-  "object.textModulesData['history']",
-  // The sign-up link itself, tappable: a URL inside the text module above is not.
-  "object.linksModuleData.uris['referral']",
-  "class.textModulesData['benefits']",
-  "object.accountName",
-  "class.textModulesData['info']"
-] as const;
+export const detailsFieldPaths = (linkIds: readonly string[] = []): string[] => {
+  const has = (id: string): boolean => linkIds.includes(id);
+  const fixed: readonly string[] = [CATALOGUE_LINK_ID, ...CONTACT_LINK_IDS];
+
+  return [
+    // 1. Information.
+    "class.textModulesData['info']",
+    // 2. The tier's benefits (per member for a clinic whose programme owns them, otherwise the
+    // clinic's own text), then the rewards catalogue, the clinic's public club page.
+    "object.textModulesData['tierbenefits']",
+    "class.textModulesData['benefits']",
+    ...(has(CATALOGUE_LINK_ID) ? [linkFieldPath(CATALOGUE_LINK_ID)] : []),
+    // 3. The rewards waiting, then a pending x2.
+    "object.textModulesData['rewards']",
+    "object.textModulesData['boost']",
+    // 4. The clinic's buttons (the main "book" button is the class's app link, which Google draws
+    // itself).
+    ...linkIds.filter((id) => !fixed.includes(id)).map(linkFieldPath),
+    // 5. The code and sign-up link to recommend the clinic, then the link itself, tappable: a URL
+    // inside the text module is not.
+    "object.textModulesData['referral']",
+    "object.linksModuleData.uris['referral']",
+    // 6. The latest movements, newest first.
+    "object.textModulesData['history']",
+    // 7. Messages.
+    ...MESSAGE_DETAILS_FIELD_PATHS,
+    // 8 and 9. Call the centre, write to the centre.
+    ...CONTACT_LINK_IDS.filter(has).map(linkFieldPath),
+    // 10. Member since.
+    "object.textModulesData['member_since']"
+  ];
+};
 
 /**
  * Messages items appended to the production details template so TEXT_AND_NOTIFY messages
@@ -482,11 +508,7 @@ export const buildClassTemplateInfo = (
     : {
         detailsTemplateOverride: {
           detailsItemInfos: [
-            ...PRODUCTION_DETAILS_TEMPLATE_FIELD_PATHS.map((fieldPath) => ({
-              item: toTemplateItem(fieldPath)
-            })),
-            ...linkIds.map((linkId) => ({ item: toTemplateItem(linkFieldPath(linkId)) })),
-            ...MESSAGE_DETAILS_FIELD_PATHS.map((fieldPath) => ({
+            ...detailsFieldPaths(linkIds).map((fieldPath) => ({
               item: toTemplateItem(fieldPath)
             }))
           ]

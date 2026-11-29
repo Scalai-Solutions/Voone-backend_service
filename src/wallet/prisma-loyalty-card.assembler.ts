@@ -11,7 +11,7 @@ import { LoyaltyCardAssembler } from "./engine/loyalty-card-assembler";
 import { LoyaltyCard, loyaltyCardSchema, MEMBER_CODE_PATTERN } from "./engine/loyalty-card";
 import { formatCardMessage } from "./engine/card-message";
 import { CARD_HISTORY_MAX } from "./engine/history-text";
-import { cardButtonsOf } from "./engine/program-template";
+import { catalogueUrlFor, contactOf, extraButtonsOf } from "./engine/program-template";
 import { clipCardText } from "./engine/card-text";
 import { clipText } from "./engine/rewards-text";
 import { fitTierBenefits } from "./engine/tier-benefits-text";
@@ -433,7 +433,9 @@ export class PrismaLoyaltyCardAssembler implements LoyaltyCardAssembler {
         appointmentUrl: template.appointmentUrl ?? undefined,
         appLinkText: template.appLinkText ?? undefined,
         appLinkDescription: template.appLinkDescription ?? undefined,
-        extraButtons: cardButtonsOf(template.extraButtons, member.clinic),
+        extraButtons: extraButtonsOf(template.extraButtons),
+        contact: contactOf(member.clinic),
+        catalogueUrl: catalogueUrlFor(this.signupBaseUrl, member.clinic.slug, Boolean(live)),
         pointsLabel: template.pointsLabel,
         tierLabel: template.tierLabel,
         // Clipped, not rejected: texts saved while the template schema still allowed 1200

@@ -161,7 +161,7 @@ describe("createOrUpdateClass without images", () => {
 interface ClassBody {
   accountNameLabel: string;
   accountIdLabel: string;
-  linksModuleData: { uris: Array<{ id: string }> };
+  linksModuleData: { uris: Array<{ id: string; description: string }> };
   appLinkData: { displayText: { defaultValue: { value: string } } };
   textModulesData: Array<{ header: string }>;
   classTemplateInfo: {
@@ -378,7 +378,7 @@ describe("the details template on the Google class", () => {
     return state.googleBodies[0] as unknown as ClassBody;
   };
 
-  it("ends with the messages items so TEXT_AND_NOTIFY messages render on the details view", async () => {
+  it("lists the details in the order the team asked for, messages after the history", async () => {
     const body = await provisionClassBody();
 
     expect(
@@ -386,19 +386,78 @@ describe("the details template on the Google class", () => {
         (item) => item.item.firstValue.fields[0].fieldPath
       )
     ).toEqual([
-      "class.textModulesData['clinic']",
-      "object.textModulesData['member_since']",
+      "class.textModulesData['info']",
+      "object.textModulesData['tierbenefits']",
+      "class.textModulesData['benefits']",
       "object.textModulesData['rewards']",
       "object.textModulesData['boost']",
-      "object.textModulesData['tierbenefits']",
       "object.textModulesData['referral']",
-      "object.textModulesData['history']",
       "object.linksModuleData.uris['referral']",
-      "class.textModulesData['benefits']",
-      "object.accountName",
-      "class.textModulesData['info']",
+      "object.textModulesData['history']",
       "class.messages",
-      "object.messages"
+      "object.messages",
+      "object.textModulesData['member_since']"
+    ]);
+  });
+
+  it("has no row for the centre's name or the member's name, which are on the card already", async () => {
+    const body = await provisionClassBody();
+    const paths = body.classTemplateInfo.detailsTemplateOverride?.detailsItemInfos.map(
+      (item) => item.item.firstValue.fields[0].fieldPath
+    );
+
+    expect(paths).not.toContain("class.textModulesData['clinic']");
+    expect(paths).not.toContain("object.accountName");
+  });
+
+  it("puts the catalogue beside the benefits, the buttons before the referral, and call and write after the messages", async () => {
+    const body = (await provision({
+      templateId: "tpl-1",
+      clinicName: "Centro Prueba",
+      template: {
+        programName: "Club Prueba",
+        backgroundColor: "#30221f",
+        pointsLabel: "Puntos",
+        tierLabel: "Nivel",
+        websiteUrl: "https://clinica.example",
+        appointmentUrl: "https://clinica.example/reservar",
+        extraButtons: [{ label: "Google Maps", url: "https://maps.example/x" }],
+        contact: {
+          call: { label: "Llamar al centro", url: "tel:+34910000000" },
+          message: { label: "Escribir al centro", url: "mailto:hola@clinica.example" }
+        },
+        catalogueUrl: "https://voone.es/club/centro-prueba"
+      }
+    })) as unknown as ClassBody;
+
+    expect(
+      body.classTemplateInfo.detailsTemplateOverride?.detailsItemInfos.map(
+        (item) => item.item.firstValue.fields[0].fieldPath
+      )
+    ).toEqual([
+      "class.textModulesData['info']",
+      "object.textModulesData['tierbenefits']",
+      "class.textModulesData['benefits']",
+      "class.linksModuleData.uris['catalogue']",
+      "object.textModulesData['rewards']",
+      "object.textModulesData['boost']",
+      "class.linksModuleData.uris['web']",
+      "class.linksModuleData.uris['button_1']",
+      "object.textModulesData['referral']",
+      "object.linksModuleData.uris['referral']",
+      "object.textModulesData['history']",
+      "class.messages",
+      "object.messages",
+      "class.linksModuleData.uris['call']",
+      "class.linksModuleData.uris['message']",
+      "object.textModulesData['member_since']"
+    ]);
+    expect(body.linksModuleData?.uris.map((uri) => [uri.id, uri.description])).toEqual([
+      ["web", "Web"],
+      ["button_1", "Google Maps"],
+      ["catalogue", "Ver catálogo de premios"],
+      ["call", "Llamar al centro"],
+      ["message", "Escribir al centro"]
     ]);
   });
 
@@ -428,8 +487,10 @@ describe("the details template on the Google class", () => {
     );
     // The appointment button is the card's appLink only, never a second link.
     expect(paths).not.toContain("class.linksModuleData.uris['book']");
-    // Before the messages, which stay last.
-    expect(paths?.slice(-2)).toEqual(["class.messages", "object.messages"]);
+    // Before the referral, whatever else follows.
+    expect(paths?.indexOf("class.linksModuleData.uris['button_1']")).toBeLessThan(
+      paths?.indexOf("object.textModulesData['referral']") ?? -1
+    );
   });
 
   it("gives each extra button its own id and details item", async () => {

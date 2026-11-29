@@ -58,24 +58,26 @@ describe("buildStoreCardFields", () => {
     });
   });
 
-  it("puts the programme name and template copy on the back", () => {
+  it("puts the template copy on the back, and no row repeating the programme's name", () => {
     const back = Object.fromEntries(
       buildStoreCardFields(aureaGoldPass).backFields.map((f) => [f.key, f.value])
     );
 
-    expect(back.program).toBe("Clinic Club");
     expect(back.benefits).toContain("Acceso exclusivo");
     expect(back.info).toContain("recepción");
+    // "Programa" was dropped at the team's request: the card's own name is on its front.
+    expect(back.program).toBeUndefined();
   });
 
-  it("prints the member's own number on the back, not the pass serial", () => {
-    // What reception asks for out loud, and what a member reads off their card. The
-    // serial is `voone-member-<uuid>`: 49 characters, and nobody has ever read one out.
-    const back = Object.fromEntries(
-      buildStoreCardFields(aureaGoldPass).backFields.map((f) => [f.key, f.value])
-    );
+  it("shows the member's number once, on the front, and never the pass serial", () => {
+    // What reception asks for out loud, and what a member reads off their card. The serial is
+    // `voone-member-<uuid>`: 49 characters, and nobody has ever read one out. The back no longer
+    // repeats the number (the team asked for it off): it is under the QR, and in this cell.
+    const fields = buildStoreCardFields(aureaGoldPass);
+    const back = Object.fromEntries(fields.backFields.map((f) => [f.key, f.value]));
 
-    expect(back.memberCode).toBe("K7M2Q");
+    expect(fields.secondaryFields.find((f) => f.key === "memberNo")?.value).toBe("K7M2Q");
+    expect(back.memberCode).toBeUndefined();
     // The long code the QR carries is not printed: nobody can read out 26 characters.
     expect(back.redemptionCode).toBeUndefined();
     expect(Object.values(back)).not.toContain(aureaGoldPass.redemptionCode);
@@ -94,11 +96,12 @@ describe("buildStoreCardFields", () => {
     expect(back.serialNumber).toBe(uncodedMemberPass.serialNumber);
   });
 
-  it("never prints both numbers, which would read as two different identities", () => {
+  it("never prints the member number and the serial together, which would read as two identities", () => {
     for (const card of [aureaGoldPass, uncodedMemberPass]) {
-      const keys = buildStoreCardFields(card).backFields.map((f) => f.key);
+      const fields = buildStoreCardFields(card);
+      const keys = allKeys(fields);
 
-      expect(keys.filter((key) => key === "memberCode" || key === "serialNumber")).toHaveLength(1);
+      expect(keys.filter((key) => key === "memberNo" || key === "serialNumber")).toHaveLength(1);
     }
   });
 
@@ -365,7 +368,7 @@ describe("loyaltyCardSchema", () => {
       reward
     });
 
-    it("carries only the distance when the reward's name is known, and the name goes on the back", () => {
+    it("carries only the distance when the reward's name is known", () => {
       const fields = buildStoreCardFields(
         withReward({
           description: "Kit de minitallas · te faltan 300 puntos",
@@ -377,9 +380,8 @@ describe("loyaltyCardSchema", () => {
 
       expect(fields.auxiliaryFields.find((f) => f.key === "reward")?.value).toBe("300 puntos");
       expect(fields.auxiliaryFields.find((f) => f.key === "reward")?.label).toBe("FALTAN");
-      expect(fields.backFields.find((f) => f.key === "rewardName")?.value).toBe(
-        "Kit de minitallas"
-      );
+      // The name is not repeated on the back: "available rewards" already names the next one.
+      expect(allKeys(fields)).not.toContain("rewardName");
     });
 
     it("keeps the whole description when the name and distance are not known apart", () => {
@@ -570,5 +572,73 @@ describe("tier benefits on the back of the pass", () => {
     const keys = allKeys(buildStoreCardFields(withTier));
 
     expect(new Set(keys).size).toBe(keys.length);
+  });
+});
+
+describe("buildStoreCardFields: the order of the back", () => {
+  // The order the Voone team asked for ("Order and copy", point 1), for a card that has everything.
+  const everything: LoyaltyCard = {
+    ...rewardsPass,
+    boost: { kind: "perk" },
+    referral: { code: "K7M2Q", url: "https://voone.es/alta/aurea?ref=K7M2Q" },
+    history: [{ at: "2026-11-14T10:00:00.000Z", kind: "visit", name: "Skinbooster", points: 500 }],
+    message: { text: "20 nov · Hola" },
+    tierBenefits: { tier: "Gold", lines: ["Tarjeta con tu nombre"] },
+    template: {
+      ...rewardsPass.template,
+      appointmentUrl: "https://clinica.example/reservar",
+      websiteUrl: "https://clinica.example",
+      extraButtons: [{ label: "Instagram", url: "https://instagram.com/aurea" }],
+      contact: {
+        call: { label: "Llamar al centro", url: "tel:+34910000000" },
+        message: { label: "Escribir al centro", url: "mailto:hola@aurea.example" }
+      },
+      catalogueUrl: "https://voone.es/club/aurea"
+    }
+  };
+
+  it("lists information, benefits and catalogue, rewards, buttons, referral, history, messages, call, write, member since", () => {
+    expect(buildStoreCardFields(everything).backFields.map((f) => f.key)).toEqual([
+      "info",
+      "benefits",
+      "catalogue",
+      "availableRewards",
+      "boost",
+      "book",
+      "button1",
+      "website",
+      "referral",
+      "history",
+      "lastMessage",
+      "call",
+      "message",
+      "memberSince"
+    ]);
+  });
+
+  it("carries none of the rows the team asked to remove", () => {
+    const keys = allKeys(buildStoreCardFields(everything));
+
+    for (const removed of ["program", "rewardName", "memberCode"]) {
+      expect(keys).not.toContain(removed);
+    }
+  });
+
+  it("links the rewards catalogue and the contact buttons as tappable text", () => {
+    const back = Object.fromEntries(
+      buildStoreCardFields(everything).backFields.map((f) => [f.key, f])
+    );
+
+    expect(back.catalogue.attributedValue).toBe(
+      "<a href='https://voone.es/club/aurea'>Ver catálogo de premios</a>"
+    );
+    expect(back.call.attributedValue).toContain("tel:+34910000000");
+    expect(back.message.attributedValue).toContain("mailto:hola@aurea.example");
+  });
+
+  it("leaves out whatever the card does not have, without a gap or a placeholder", () => {
+    const keys = buildStoreCardFields(aureaGoldPass).backFields.map((f) => f.key);
+
+    expect(keys).toEqual(["info", "benefits", "memberSince"]);
   });
 });

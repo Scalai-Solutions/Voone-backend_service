@@ -7,7 +7,7 @@ import {
 import {
   buildClassTemplateInfo,
   createOrUpdateClass,
-  PRODUCTION_DETAILS_TEMPLATE_FIELD_PATHS,
+  detailsFieldPaths,
   toTemplateItem
 } from "../src/wallet/providers/google/classService";
 import { addObjectMessage, createObject } from "../src/wallet/providers/google/objectService";
@@ -186,10 +186,7 @@ const patchOverride = async (): Promise<void> => {
       cardTemplateOverride: templateInfo.cardTemplateOverride,
       detailsTemplateOverride: {
         detailsItemInfos: [
-          ...PRODUCTION_DETAILS_TEMPLATE_FIELD_PATHS.map((fieldPath) => ({
-            item: toTemplateItem(fieldPath)
-          })),
-          ...MESSAGE_FIELD_PATHS.map((fieldPath) => ({
+          ...detailsFieldPaths().map((fieldPath) => ({
             item: toTemplateItem(fieldPath)
           }))
         ]
