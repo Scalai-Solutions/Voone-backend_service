@@ -186,11 +186,21 @@ export const createObject = async (input: LoyaltyObjectInput): Promise<void> => 
   }
 };
 
+/** The balance Google holds, whichever of its three number fields it was written in. */
+const balanceOf = (points: GoogleLoyaltyPoints | undefined): number | undefined => {
+  const raw = points?.balance?.string ?? points?.balance?.int ?? points?.balance?.double;
+  const value = raw === undefined ? Number.NaN : Number(raw);
+
+  return Number.isFinite(value) ? value : undefined;
+};
+
 export const patchObject = async (objectId: string, patch: LoyaltyObjectPatch): Promise<void> => {
   assertIssuerScopedId(objectId, "objectId");
 
   const client = getAuthenticatedClient();
   const body: GoogleLoyaltyObjectPatchRequest = {};
+  // Set when the object, as Google holds it, is behind this patch: more points, or another tier.
+  let risen = false;
 
   if (
     patch.loyaltyPointsBalance !== undefined ||
@@ -209,6 +219,20 @@ export const patchObject = async (objectId: string, patch: LoyaltyObjectPatch): 
       `/loyaltyObject/${encodeURIComponent(objectId)}`
     );
     const existingTextModules = existingObject.textModulesData ?? [];
+
+    if (patch.notifyOnRise) {
+      const previousPoints = balanceOf(existingObject.loyaltyPoints);
+      const previousTier = existingTextModules.find((module) => module.id === "tier")?.body;
+
+      // Nothing to compare against is not a rise: a card with no recorded balance or tier yet is
+      // being filled in, not earned on.
+      risen =
+        (patch.loyaltyPointsBalance !== undefined &&
+          previousPoints !== undefined &&
+          patch.loyaltyPointsBalance > previousPoints) ||
+        (patch.tier !== undefined && previousTier !== undefined && previousTier !== patch.tier);
+    }
+
     const existingHeaderFor = (id: string, fallback: string): string =>
       existingTextModules.find((module) => module.id === id)?.header ?? fallback;
 
@@ -313,7 +337,8 @@ export const patchObject = async (objectId: string, patch: LoyaltyObjectPatch): 
     body.rewardsTier = patch.tier;
   }
 
-  if (patch.notify) {
+  // Ephemeral on Google's side: it must be on the very request that should notify.
+  if (patch.notify || risen) {
     body.notifyPreference = "notifyOnUpdate";
   }
 
