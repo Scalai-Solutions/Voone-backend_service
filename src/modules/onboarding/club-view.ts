@@ -1,5 +1,6 @@
 import type { Program, TierCode } from "./engine.types";
 import { presentProgram, type PresentedTier } from "./presentation";
+import { toPoints } from "./runtime/points-unit";
 
 /**
  * What a client may read about a clinic's programme on its public club page.
@@ -46,6 +47,8 @@ export interface PublicClub {
   referrals: Array<{ n: number; name: string }>;
   /** Progress, in euros, a referred client starts with. */
   welcome: number;
+  /** The same head start in points, the unit a member reads on the card and the club page. */
+  welcomePoints: number;
 }
 
 const PERK_STUBS: Record<string, { label: string; mark: string | null }> = {
@@ -124,6 +127,7 @@ export const clubView = (output: Program): PublicClub => {
     ladder,
     recurring: { every: presented.recurring.every, name: presented.recurring.name },
     referrals: presented.referrals.map((referral) => ({ n: referral.n, name: referral.name })),
-    welcome: presented.welcomeProgress
+    welcome: presented.welcomeProgress,
+    welcomePoints: toPoints(presented.welcomeProgress)
   };
 };
