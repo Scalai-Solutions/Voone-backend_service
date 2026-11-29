@@ -107,6 +107,8 @@ describe("club view", () => {
       [...club.referrals.map((r) => r.n)].sort((a, b) => a - b)
     );
     expect(club.welcome).toBe(15);
+    // One euro is ten points, so the 15 € head start reads as 150 points, as on the card.
+    expect(club.welcomePoints).toBe(150);
     expect(club.recurring.every).toBeGreaterThan(0);
     expect(club.recurring.name.length).toBeGreaterThan(0);
   });
