@@ -50,11 +50,15 @@ export const cardTemplateSchema = z.object({
   appointmentUrl: z.string().url().max(2048).optional(),
   appLinkText: z.string().min(1).max(30).optional(),
   appLinkDescription: z.string().min(1).max(120).optional(),
-  // The clinic's own buttons plus its two contact ones (call, email).
-  extraButtons: z
-    .array(cardButtonSchema)
-    .max(CARD_EXTRA_BUTTONS_MAX + 2)
+  // The clinic's own buttons only. Its phone and email are `contact`, kept apart because the pass
+  // places them after the messages rather than among the buttons.
+  extraButtons: z.array(cardButtonSchema).max(CARD_EXTRA_BUTTONS_MAX).optional(),
+  contact: z
+    .object({ call: cardButtonSchema.optional(), message: cardButtonSchema.optional() })
     .optional(),
+  // The clinic's public rewards catalogue (its club page). Only a clinic with a live programme has
+  // one, so a card never links to a page that would say it does not exist.
+  catalogueUrl: z.string().url().max(2048).optional(),
   pointsLabel: z.string().min(1).max(32),
   tierLabel: z.string().min(1).max(32),
   benefitsText: z.string().min(1).max(CARD_TEXT_MAX_LENGTH).optional(),

@@ -23,6 +23,7 @@ import type {
 } from "../../engine/wallet-pass-provider.interface";
 import type { WalletSyncRepository } from "../../engine/wallet-sync.repository";
 import {
+  CATALOGUE_LINK_ID,
   createOrUpdateClass,
   addClassMessage,
   removeClassMessage,
@@ -327,7 +328,36 @@ export class GoogleWalletProvider extends BaseWalletProvider {
           tag: `button_${index + 1}`,
           description: button.label,
           url: button.url
-        }))
+        })),
+        // These three have a fixed place in the details view (see detailsFieldPaths), so their tags
+        // are not free: the rewards catalogue beside the tier's benefits, call and write last.
+        ...(template.catalogueUrl
+          ? [
+              {
+                tag: CATALOGUE_LINK_ID,
+                description: "Ver catálogo de premios",
+                url: template.catalogueUrl
+              }
+            ]
+          : []),
+        ...(template.contact?.call
+          ? [
+              {
+                tag: "call",
+                description: template.contact.call.label,
+                url: template.contact.call.url
+              }
+            ]
+          : []),
+        ...(template.contact?.message
+          ? [
+              {
+                tag: "message",
+                description: template.contact.message.label,
+                url: template.contact.message.url
+              }
+            ]
+          : [])
       ],
       appLink: appointmentUrl
         ? {

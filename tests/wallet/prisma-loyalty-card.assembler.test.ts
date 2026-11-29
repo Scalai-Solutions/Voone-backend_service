@@ -1078,3 +1078,70 @@ describe("PrismaLoyaltyCardAssembler: the referral share", () => {
     ).toBe(false);
   });
 });
+
+describe("PrismaLoyaltyCardAssembler: the rewards catalogue link and the contact buttons", () => {
+  const programOutput = (() => {
+    const result = run(catalogFixture as CatalogItem[], {
+      ticket: null,
+      freq: null,
+      objective: "equilibrado",
+      investment: "equilibrado",
+      occupancy: "o2",
+      members: "m3"
+    });
+
+    if (isEngineError(result)) throw new Error(result.error);
+
+    return result;
+  })();
+
+  const memberOf = (clinicExtra: Record<string, unknown>, live = true) => ({
+    ...member,
+    tier: "Bronce",
+    lifetimePoints: 175,
+    clinic: {
+      ...member.clinic,
+      slug: "clinica-aurea",
+      ...clinicExtra,
+      onboardingPrograms: live ? [{ output: programOutput }] : []
+    }
+  });
+
+  const build = (value: unknown, base: string | undefined = "https://voone.es") =>
+    new PrismaLoyaltyCardAssembler(
+      {
+        member: { findUnique: vi.fn(async () => value) },
+        ...NO_REFERRAL
+      } as unknown as PrismaClient,
+      SECRET,
+      undefined,
+      base
+    ).assemble(member.id);
+
+  it("links a programme clinic's public club page", async () => {
+    const card = await build(memberOf({}));
+
+    expect(card.template.catalogueUrl).toBe("https://voone.es/club/clinica-aurea");
+  });
+
+  it("has no link for a clinic with no live programme, whose club page would answer 404", async () => {
+    expect((await build(memberOf({}, false))).template.catalogueUrl).toBeUndefined();
+  });
+
+  it("has no link without a base URL or a slug", async () => {
+    expect((await build(memberOf({}), "  ")).template.catalogueUrl).toBeUndefined();
+    expect((await build(memberOf({ slug: null }))).template.catalogueUrl).toBeUndefined();
+  });
+
+  it("keeps the centre's phone and email apart from its own buttons", async () => {
+    const card = await build(
+      memberOf({ contactPhone: "+34 910 00 00 00", contactEmail: "hola@aurea.example" })
+    );
+
+    expect(card.template.contact).toEqual({
+      call: { label: "Llamar al centro", url: "tel:+34910000000" },
+      message: { label: "Escribir al centro", url: "mailto:hola@aurea.example" }
+    });
+    expect(card.template.extraButtons ?? []).toEqual([]);
+  });
+});

@@ -12,14 +12,14 @@ export const PASS_LABELS = {
   // Short on purpose: it labels a cell on a four-across row, where "NEXT REWARD" is cut to "NEXT REW…".
   remaining: "FALTAN",
   progress: "PROGRESO",
-  program: "PROGRAMA",
   benefits: "BENEFICIOS",
   // Replaces BENEFICIOS for a member of a clinic on a programme: the value starts with the tier's
   // name, so the label itself stays static and translatable.
   tierBenefits: "BENEFICIOS DE TU NIVEL",
   info: "INFORMACIÓN",
+  // The text of a tappable link (it has no label above it): the clinic's public rewards catalogue.
+  catalogue: "Ver catálogo de premios",
   memberSince: "MIEMBRO DESDE",
-  memberCode: "NÚMERO DE MIEMBRO",
   serialNumber: "NÚMERO DE PASE",
   memberNo: "N.º DE MIEMBRO",
   pointsChangeMessage: "Tu saldo ahora es %@",

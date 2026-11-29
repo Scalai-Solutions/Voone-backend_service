@@ -1,6 +1,7 @@
 import { WalletProviderType } from "@prisma/client";
 
 import { WalletPassDataError } from "../../common/errors/wallet.errors";
+import { config } from "../../config/env";
 import type {
   ClinicTemplateWithRelations,
   WalletClassSyncResult
@@ -33,7 +34,7 @@ export class WalletPassEngine {
   async createClassForTemplate(
     template: ClinicTemplateWithRelations
   ): Promise<WalletClassSyncResult[]> {
-    const program = programTemplateFor(template);
+    const program = programTemplateFor(template, config.FRONTEND_URL);
 
     const refs = await Promise.all(
       this.registry.enabled().map((provider) => provider.provisionProgram(program))
