@@ -9,13 +9,14 @@ import {
   chooseTypedRewards,
   classify,
   estimate,
+  esNum,
   eurText,
   perkSourcesFor,
   realThresholds,
   relaxationSteps,
   slotAccepts
 } from "./engine";
-import { CONFIG_VERSION, INVESTMENT, P, TIERS, TIER_NAMES as TIER_LABELS } from "./engine.config";
+import { CONFIG_VERSION, INVESTMENT, P } from "./engine.config";
 import type {
   Answers,
   CatalogItem,
@@ -30,7 +31,6 @@ import {
   ALGORITHM_PARAMS,
   DEFAULT_MULTIPLIERS,
   PRESET_A_REWARDS,
-  TIER_NAMES as ALGORITHM_TIERS,
   buildProgram,
   type FrequencyKey,
   type MilestoneRow,
@@ -38,6 +38,7 @@ import {
 } from "./tier-algorithm";
 import { slotKindOf, type SlotKind } from "./tier-algorithm-slots";
 import { buildGuaranteesV2 } from "./tier-guarantees";
+import { pendingNotesFor } from "./tier-pending";
 
 /**
  * The tier algorithm as a way to generate a programme: a catalogue and answers in, a `Program` of the
@@ -82,20 +83,6 @@ export const snapFrequency = (visits: number): FrequencyKey => {
 
   return best;
 };
-
-/** "platinum milestone 2" as the clinic reads it: "Platino, hito 2". */
-const slotName = (milestone: string): string => {
-  const match = /^(\w+) milestone (\d+)$/.exec(milestone);
-
-  if (!match) return milestone;
-
-  const tier = ALGORITHM_TIERS.indexOf(match[1] as (typeof ALGORITHM_TIERS)[number]);
-
-  return `${TIER_LABELS[TIERS[tier]]}, hito ${match[2]}`;
-};
-
-const pendingNote = (name: string): string =>
-  `Elige el regalo de ${name}: todavía no tiene ninguno y no se puede publicar sin él.`;
 
 export const runTierAlgorithm = (
   items: CatalogItem[],
@@ -147,6 +134,15 @@ export const runTierAlgorithm = (
 
   const lad = buildAlgorithmLadder(built, est, ans, kindOfRow);
   const kinds = new Map<number, SlotKind>(lad.ms.map((m) => [m.n, kindOfRow(built.rows[m.n - 1])]));
+
+  // Each milestone remembers what kind of step it is, so an edit can keep it that.
+  for (const m of lad.ms) m.slot = kinds.get(m.n);
+
+  if (Math.abs(catalogueEstimate.visits - visits) > 1e-9) {
+    adapt.push(
+      `Tu programa se ha montado para ${esNum(visits)} visitas al año, la opción más cercana a las ${esNum(catalogueEstimate.visits)} que indicas.`
+    );
+  }
 
   if (diagnosisFellBack) {
     adapt.push(
@@ -232,9 +228,7 @@ export const runTierAlgorithm = (
     );
   }
 
-  for (const m of pending) review.push(pendingNote(slotName(built.rows[m.n - 1].milestone)));
-
-  if (!recurringPick) review.push(pendingNote("Diamante, premio recurrente"));
+  review.push(...pendingNotesFor({ lad, chosen, rec }));
 
   // Informational, never blocking: a cost over the investment share is a warning to read.
   if (costPct > lad.inv * 1.5) review.push(COST_REVIEW_NOTE);

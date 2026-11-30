@@ -19,6 +19,9 @@ import type {
   RewardOption,
   SpecialReward
 } from "./engine.types";
+import { generatorOf } from "./generator";
+import { buildGuaranteesV2 } from "./tier-guarantees";
+import { isPendingNote, pendingNotesFor, undecidedRewards } from "./tier-pending";
 
 /**
  * Replacing one reward with an alternative the engine proposed.
@@ -79,15 +82,20 @@ const rewardSlot = (
   if (at >= 0) return { program, at };
 
   const i = program.lad.ms.findIndex((m) => m.n === milestone);
+  const type = i < 0 ? null : program.lad.ms[i].type;
 
-  if (i < 0 || program.lad.ms[i].type !== "ventaja") return null;
+  // A perk is given a reward slot; so is a reward nobody has chosen yet (an undecided step of the
+  // tier algorithm), which has none. A tier step, or no such milestone, has no slot.
+  if (type !== "ventaja" && !(type === "premio" && generatorOf(program) === "v2")) return null;
 
   const next = structuredClone(program);
   const slot = next.lad.ms[i];
 
-  slot.type = "premio";
-  delete slot.perk;
-  next.perkCost = perkCostOf(next.lad.ms);
+  if (type === "ventaja") {
+    slot.type = "premio";
+    delete slot.perk;
+    next.perkCost = perkCostOf(next.lad.ms);
+  }
 
   const entry: ChosenReward = {
     m: structuredClone(slot),
@@ -292,7 +300,8 @@ export const swapRecurring = (
     picked: true
   };
 
-  return { ok: true, program: next };
+  // The recurring reward is not part of the cost, but choosing it clears its pending note.
+  return { ok: true, program: generatorOf(next) === "v2" ? retotal(next) : next };
 };
 
 /**
@@ -338,7 +347,12 @@ export const replaceReward = (
   // raises the last one has to re-pick it. A last reward with no retail value (double points,
   // a surprise) says nothing about that, and must not cheapen the reward after Diamante.
   // One the admin chose herself is hers, whatever the ladder does.
-  if (at === next.chosen.length - 1 && replacement.value > 0 && !next.rec.picked) {
+  if (
+    at === next.chosen.length - 1 &&
+    replacement.value > 0 &&
+    !next.rec.picked &&
+    generatorOf(next) === "v1"
+  ) {
     const cands = candidates(next.catalog, answers);
     const rec = chooseRecurring(next.est.A, replacement.value, next.lad.inv, cands);
 
@@ -356,7 +370,22 @@ export const replaceReward = (
 export const retotal = (next: Program): Program => {
   next.totalCost = next.chosen.reduce((sum, c) => sum + c.o.cost, 0) + next.perkCost;
   next.costPct = next.totalCost / next.diamondReal;
-  next.guarantees = buildGuarantees(next.lad, next.est, next.chosen, next.costPct);
+  next.guarantees =
+    generatorOf(next) === "v2" && next.algorithm
+      ? buildGuaranteesV2(
+          next.lad,
+          next.est,
+          next.chosen,
+          undecidedRewards(next),
+          next.algorithm,
+          next.costPct
+        )
+      : buildGuarantees(next.lad, next.est, next.chosen, next.costPct);
+
+  // A step that is chosen stops blocking publishing; one that is not keeps its note.
+  if (generatorOf(next) === "v2") {
+    next.review = [...next.review.filter((note) => !isPendingNote(note)), ...pendingNotesFor(next)];
+  }
 
   // Cost is NOT a refusal. A dearer alternative is a legitimate choice; what the centre must
   // not be able to do is make one without being told. So the note follows the number.

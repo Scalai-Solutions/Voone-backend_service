@@ -95,6 +95,12 @@ export default defineRailway(() => {
       // running `npm run worker` exists, or nothing consumes and every card goes stale.
       WALLET_WORKER_IN_PROCESS: "true",
 
+      // Which engine builds a NEW onboarding programme: "v1" is the original engine, "v2" the tier
+      // algorithm. A stored programme keeps the engine that made it, and a clinic with a live
+      // programme gets that programme's engine whatever this says, so flipping it moves no live
+      // programme. Declared here because this file deletes any variable it does not name.
+      ONBOARDING_GENERATOR: "v1",
+
       // Environment-specific, so preserved rather than pinned here.
       FRONTEND_URL: preserve(),
       // Not a secret and not environment-specific: src/config/env.ts requires it at import,
