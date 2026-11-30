@@ -59,10 +59,10 @@ import type {
  * kept, because reward selection depends on it.
  */
 
-const eurText = (v: number): string => `${Math.round(v).toLocaleString("es-ES")} €`;
+export const eurText = (v: number): string => `${Math.round(v).toLocaleString("es-ES")} €`;
 
 /** Formats a number the way the Spanish copy does, with a comma for the decimal point. */
-const esNum = (v: number): string => String(v).replace(".", ",");
+export const esNum = (v: number): string => String(v).replace(".", ",");
 
 /* ---------------------------------------------------------------- step 1: classify */
 
@@ -558,7 +558,7 @@ const searchLadder = (
 };
 
 /** What a reward slot of this kind may be given: products for a retail slot, treatments for the rest. */
-const kindAccepts = (kind: SlotKind, c: Candidate): boolean =>
+export const slotAccepts = (kind: SlotKind, c: Candidate): boolean =>
   kind === "premio-retail"
     ? c.cat === "COS"
     : kind === "premio-treatment"
@@ -592,7 +592,7 @@ export const chooseTypedRewards = (
     const kind = kindOf(m);
     const options =
       kind === "premio-retail" || kind === "premio-treatment"
-        ? optionSetsFor([m], cands, rx, (_m, c) => kindAccepts(kind, c))[0]
+        ? optionSetsFor([m], cands, rx, (_m, c) => slotAccepts(kind, c))[0]
         : [];
 
     if (options.length === 0) {
@@ -1152,6 +1152,25 @@ export const buildGuarantees = (
 
 /* ------------------------------------------------------------------------------ run */
 
+/**
+ * The referral ladder of a programme: what a recommendation earns, scaled to what a new client
+ * spends in their first year and to the objective and agenda answers. Shared by both generators.
+ */
+export const chooseReferralFor = (
+  cands: Candidate[],
+  est: Estimates,
+  ans: Answers
+): ReferralStep[] => {
+  const newYear = P.repeatShare * est.A + (1 - P.repeatShare) * P.occVisits * est.ticket;
+
+  return chooseReferral(
+    cands,
+    est,
+    OBJECTIVES[ans.objective].ref * (OCCUPANCY[ans.occupancy] ?? OCCUPANCY.o2).ref,
+    newYear
+  );
+};
+
 export const run = (items: CatalogItem[], ans: Answers): EngineResult => {
   const cls = classify(items);
   const est = estimate(cls, ans);
@@ -1219,13 +1238,7 @@ export const run = (items: CatalogItem[], ans: Answers): EngineResult => {
   }
   const yearsD = diamondReal / est.A;
 
-  const newYear = P.repeatShare * est.A + (1 - P.repeatShare) * P.occVisits * est.ticket;
-  const refLad = chooseReferral(
-    cands,
-    est,
-    OBJECTIVES[ans.objective].ref * (OCCUPANCY[ans.occupancy] ?? OCCUPANCY.o2).ref,
-    newYear
-  );
+  const refLad = chooseReferralFor(cands, est, ans);
   const welcome = P.welcomeProgress;
 
   const rx = used.rx;

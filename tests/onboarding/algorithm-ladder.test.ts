@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { buildAlgorithmLadder } from "../../src/modules/onboarding/algorithm-ladder";
 import { realThresholds } from "../../src/modules/onboarding/engine";
 import { OCCUPANCY, P, TIERS } from "../../src/modules/onboarding/engine.config";
+import { slotKindOf } from "../../src/modules/onboarding/tier-algorithm-slots";
 import type { Answers, Estimates } from "../../src/modules/onboarding/engine.types";
 import {
   ALGORITHM_PARAMS,
@@ -181,6 +182,26 @@ describe("buildAlgorithmLadder: what the runtime and the editors read", () => {
     for (const field of [ladder.P, ladder.S, ladder.Y, ladder.visitsSilver]) {
       expect(Number.isFinite(field) && field > 0).toBe(true);
     }
+  });
+});
+
+describe("buildAlgorithmLadder: a slot kind the caller decides", () => {
+  it("turns a perk the catalogue cannot support into a reward with a budget, and counts it", () => {
+    const built = buildProgram(caseA);
+    const est = estFor(80, 7.4);
+    // Bronce's second milestone is the free diagnosis in Preset A.
+    const diagnosisRow = built.rows[1];
+    const plain = buildAlgorithmLadder(built, est, ANSWERS);
+    const asReward = buildAlgorithmLadder(built, est, ANSWERS, (row) =>
+      row === diagnosisRow ? "premio-retail" : slotKindOf(row.reward)
+    );
+
+    expect(plain.ms[1].type).toBe("ventaja");
+    expect(asReward.ms[1]).toMatchObject({ type: "premio", th: 180 });
+    expect(asReward.ms[1].cb).toBeCloseTo(0.05 * (180 - 100), 9);
+    // The segment's totals include it: one more reward, one fewer perk, and its budget.
+    expect(asReward.tramos[0].ventajas).toBe(plain.tramos[0].ventajas! - 1);
+    expect(asReward.tramos[0].budget).toBeCloseTo(plain.tramos[0].budget + asReward.ms[1].cb, 9);
   });
 });
 

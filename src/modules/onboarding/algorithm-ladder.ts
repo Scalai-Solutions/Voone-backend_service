@@ -1,7 +1,7 @@
 import { INVESTMENT, OCCUPANCY, P, TIERS, TIER_BENEFITS } from "./engine.config";
 import type { Answers, Estimates, Ladder, LadderSegment, Milestone } from "./engine.types";
-import { TIER_NAMES, type BuiltProgram } from "./tier-algorithm";
-import { slotKindOf } from "./tier-algorithm-slots";
+import { TIER_NAMES, type BuiltProgram, type MilestoneRow } from "./tier-algorithm";
+import { slotKindOf, type SlotKind } from "./tier-algorithm-slots";
 
 /**
  * The tier algorithm's ladder as the stored programme's ladder (`Program.lad`).
@@ -25,7 +25,17 @@ import { slotKindOf } from "./tier-algorithm-slots";
  * set to a neutral value, documented where it is set. Nothing outside `engine.ts` reads them: the
  * runtime, the calculator, the comparison and the edit tools use `ms`, `last`, `inv` and `th`.
  */
-export const buildAlgorithmLadder = (built: BuiltProgram, est: Estimates, ans: Answers): Ladder => {
+export const buildAlgorithmLadder = (
+  built: BuiltProgram,
+  est: Estimates,
+  ans: Answers,
+  /**
+   * What kind of slot a row is, when that is not simply what its reward name says: a free diagnosis
+   * with no diagnosis row in the catalogue is a retail reward, a surprise with no pool is pending.
+   * Decided by the caller before the ladder exists, so the segment totals below are right.
+   */
+  kindOf: (row: MilestoneRow) => SlotKind = (row) => slotKindOf(row.reward)
+): Ladder => {
   const inv = INVESTMENT[ans.investment];
   const occupancy = OCCUPANCY[ans.occupancy] ?? OCCUPANCY.o2;
   const ms: Milestone[] = [];
@@ -39,7 +49,7 @@ export const buildAlgorithmLadder = (built: BuiltProgram, est: Estimates, ans: A
 
     if (isTierUp) {
       ms.push({ n, tramo, type: "nivel", tier: TIERS[tramo], th, cb: 0, cap: 0, V: 0 });
-    } else if (slotKindOf(row.reward).startsWith("perk-")) {
+    } else if (kindOf(row).startsWith("perk-")) {
       ms.push({ n, tramo, type: "ventaja", th, cb: 0, cap: 0, V: 0 });
     } else {
       const cb = inv * (th - previous);
