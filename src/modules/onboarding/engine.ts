@@ -1,3 +1,4 @@
+import type { SlotKind } from "./tier-algorithm-slots";
 import {
   CATEGORIES,
   CONFIG_VERSION,
@@ -30,6 +31,8 @@ import type {
   Ladder,
   LadderSegment,
   Milestone,
+  Perk,
+  PerkKind,
   Program,
   ReferralStep,
   RewardOption,
@@ -56,10 +59,10 @@ import type {
  * kept, because reward selection depends on it.
  */
 
-const eurText = (v: number): string => `${Math.round(v).toLocaleString("es-ES")} €`;
+export const eurText = (v: number): string => `${Math.round(v).toLocaleString("es-ES")} €`;
 
 /** Formats a number the way the Spanish copy does, with a comma for the decimal point. */
-const esNum = (v: number): string => String(v).replace(".", ",");
+export const esNum = (v: number): string => String(v).replace(".", ",");
 
 /* ---------------------------------------------------------------- step 1: classify */
 
@@ -425,23 +428,25 @@ interface BeamState {
   key: string;
 }
 
-/**
- * Pick the whole ladder at once, by beam search.
- *
- * Not greedy, and that is the point: choosing the best fit for each milestone in turn
- * burns the good items early and leaves nothing that can still be worth strictly more
- * later, so the chain dead-ends. The beam keeps 400 partial ladders alive instead.
- */
-export const chooseRewards = (
-  ms: Milestone[],
-  cands: Candidate[],
-  rx: Relaxation
-): ChosenReward[] | null => {
-  const rewards = ms.filter((m) => m.type === "premio");
+/** A rule that narrows what a milestone may be given, on top of the engine's own. */
+export type CandidateFilter = (m: Milestone, c: Candidate) => boolean;
 
-  const sets = rewards.map((m) => {
+/**
+ * The reward options each milestone may be given, within its cost and value caps and closest to its
+ * value target first. An optional `filter` narrows the candidates a milestone sees; without one this
+ * is exactly what the engine has always done.
+ */
+const optionSetsFor = (
+  rewards: Milestone[],
+  cands: Candidate[],
+  rx: Relaxation,
+  filter?: CandidateFilter
+): RewardOption[][] =>
+  rewards.map((m) => {
     const all = buildOptions(
-      cands.filter((c) => rx.earlyAll || !m.early || CATEGORIES[c.cat].early),
+      cands.filter(
+        (c) => (rx.earlyAll || !m.early || CATEGORIES[c.cat].early) && (!filter || filter(m, c))
+      ),
       Boolean(rx.triple) && !m.early
     ).filter((o) => o.cost <= m.cb * (1 + rx.tol) + 1e-9 && o.value <= rx.capMult * m.V + 1e-9);
 
@@ -452,6 +457,30 @@ export const chooseRewards = (
     return all.slice(0, rx.triple ? 160 : 220);
   });
 
+/**
+ * Pick the whole ladder at once, by beam search.
+ *
+ * Not greedy, and that is the point: choosing the best fit for each milestone in turn
+ * burns the good items early and leaves nothing that can still be worth strictly more
+ * later, so the chain dead-ends. The beam keeps 400 partial ladders alive instead.
+ */
+export const chooseRewards = (
+  ms: Milestone[],
+  cands: Candidate[],
+  rx: Relaxation,
+  filter?: CandidateFilter
+): ChosenReward[] | null => {
+  const rewards = ms.filter((m) => m.type === "premio");
+
+  return searchLadder(rewards, optionSetsFor(rewards, cands, rx, filter), rx);
+};
+
+/** The beam search over a chain of reward milestones and the options each of them may be given. */
+const searchLadder = (
+  rewards: Milestone[],
+  sets: RewardOption[][],
+  rx: Relaxation
+): ChosenReward[] | null => {
   const inChain = (st: BeamState, id: string): boolean => {
     for (let x: BeamState | null = st; x && x.o; x = x.parent) {
       if (x.o.items.some((it) => it.id === id)) return true;
@@ -528,6 +557,58 @@ export const chooseRewards = (
   });
 };
 
+/** What a reward slot of this kind may be given: products for a retail slot, treatments for the rest. */
+export const slotAccepts = (kind: SlotKind, c: Candidate): boolean =>
+  kind === "premio-retail"
+    ? c.cat === "COS"
+    : kind === "premio-treatment"
+      ? c.cat !== "COS"
+      : false;
+
+/**
+ * Choose the catalogue item for each reward slot of a ladder whose slots have a kind (the tier
+ * algorithm's), with the same budgeted search as `chooseRewards`: a retail slot only sees products,
+ * a treatment slot only treatments.
+ *
+ * A slot nobody has decided (`pending`), and a slot with nothing in its category that fits its
+ * budget, is left out of the search and returned in `pending` rather than failing the whole ladder:
+ * the clinic chooses those by hand, and a programme with one left cannot be published. Null only when
+ * the slots that do have options cannot be ordered under this relaxation, which is the caller's cue
+ * to try a looser one, as `run` does.
+ *
+ * Medical items never get here: `cands` comes from `candidates()`, which excludes them.
+ */
+export const chooseTypedRewards = (
+  ms: Milestone[],
+  cands: Candidate[],
+  rx: Relaxation,
+  kindOf: (m: Milestone) => SlotKind
+): { chosen: ChosenReward[]; pending: Milestone[] } | null => {
+  const pending: Milestone[] = [];
+  const chain: Milestone[] = [];
+  const sets: RewardOption[][] = [];
+
+  for (const m of ms.filter((x) => x.type === "premio")) {
+    const kind = kindOf(m);
+    const options =
+      kind === "premio-retail" || kind === "premio-treatment"
+        ? optionSetsFor([m], cands, rx, (_m, c) => slotAccepts(kind, c))[0]
+        : [];
+
+    if (options.length === 0) {
+      pending.push(m);
+      continue;
+    }
+
+    chain.push(m);
+    sets.push(options);
+  }
+
+  const chosen = searchLadder(chain, sets, rx);
+
+  return chosen ? { chosen, pending } : null;
+};
+
 /* -------------------------------------------------------------------- step 6: perks */
 
 /** The double-points perk's words, shared with a reward the admin turns into double points. */
@@ -539,6 +620,82 @@ export const DOUBLE_PERK_TEXT = {
 /** What a double-points perk is reckoned to cost the centre: the investment share of a ticket. */
 export const doublePerkCost = (inv: number, ticket: number): number => inv * ticket;
 
+/**
+ * What a perk is made from: the clinic's diagnosis rows, its pool of cheap items for a surprise, and
+ * the figures their costs are reckoned from. Gathered once and shared, so the engine's own placement
+ * and the tier algorithm's build each perk from the same definition.
+ */
+export interface PerkSources {
+  dias: ClassifiedItem[];
+  pool: Candidate[];
+  poolCost: number;
+  inv: number;
+  ticket: number;
+}
+
+export const perkSourcesFor = (
+  cls: ClassifiedItem[],
+  cands: Candidate[],
+  est: Estimates,
+  inv: number
+): PerkSources => {
+  const ticket = est.ticket;
+  const dias = cls
+    .filter((i) => i.cat === "DIA" && !i.review && !i.prizeOff)
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
+  const pool = cands
+    .filter(
+      (c) =>
+        (c.cat === "COS" || c.cat === "PRE" || c.cost / c.value <= P.surpriseRatio + 1e-9) &&
+        c.cost <= P.surpriseMaxCost * ticket
+    )
+    .sort((a, b) => a.cost - b.cost || (a.id < b.id ? -1 : 1));
+  const poolCost = pool.length ? pool.reduce((s, c) => s + c.cost, 0) / pool.length : 0;
+
+  return { dias, pool, poolCost, inv, ticket };
+};
+
+/**
+ * One perk of `kind`. `occurrence` picks which diagnosis row a free diagnosis uses, rotating
+ * through them when a programme has more than one.
+ */
+export const buildPerk = (kind: PerkKind, src: PerkSources, occurrence = 0): Perk => {
+  if (kind === "diag") {
+    const it = src.dias[occurrence % src.dias.length];
+
+    return {
+      kind: "diag",
+      name: `${it.name} gratis`,
+      desc: "Valoración gratuita, que además abre la puerta a recomendar un tratamiento nuevo.",
+      cost: 0
+    };
+  }
+
+  if (kind === "doble") {
+    return { kind: "doble", ...DOUBLE_PERK_TEXT, cost: doublePerkCost(src.inv, src.ticket) };
+  }
+
+  if (kind === "mejora") {
+    return {
+      kind: "mejora",
+      name: "Mejora de tu tratamiento o 10 minutos extra",
+      desc: "Un extra dentro de la sesión que ya ha pagado, a elección del centro.",
+      cost: P.perkUpgradeCost * src.ticket
+    };
+  }
+
+  return {
+    kind: "sorpresa",
+    name: "Premio sorpresa",
+    desc: `Un detalle sencillo que elige el centro: ${src.pool
+      .slice(0, 5)
+      .map((c) => c.name)
+      .join(", ")}.`,
+    cost: src.poolCost,
+    pool: src.pool
+  };
+};
+
 /** Fill the non-reward milestones, in a fixed order so two runs agree. */
 export const choosePerks = (
   ms: Milestone[],
@@ -547,23 +704,13 @@ export const choosePerks = (
   est: Estimates,
   inv: number
 ): { kinds: string[]; pool: Candidate[]; dias: ClassifiedItem[] } => {
-  const T = est.ticket;
-  const dias = cls
-    .filter((i) => i.cat === "DIA" && !i.review && !i.prizeOff)
-    .sort((a, b) => (a.id < b.id ? -1 : 1));
-  const pool = cands
-    .filter(
-      (c) =>
-        (c.cat === "COS" || c.cat === "PRE" || c.cost / c.value <= P.surpriseRatio + 1e-9) &&
-        c.cost <= P.surpriseMaxCost * T
-    )
-    .sort((a, b) => a.cost - b.cost || (a.id < b.id ? -1 : 1));
+  const src = perkSourcesFor(cls, cands, est, inv);
+  const { dias, pool } = src;
 
   const kinds = (dias.length ? ["diag"] : []).concat(
     ["doble", "mejora"],
     pool.length ? ["sorpresa"] : []
   );
-  const poolCost = pool.length ? pool.reduce((s, c) => s + c.cost, 0) / pool.length : 0;
   const rotation = ["mejora"].concat(pool.length ? ["sorpresa"] : []);
 
   let rotated = 0;
@@ -571,34 +718,10 @@ export const choosePerks = (
 
   const assign = (m: Milestone, kind: string): void => {
     if (kind === "diag") {
-      const it = dias[diaIndex % dias.length];
+      m.perk = buildPerk("diag", src, diaIndex);
       diaIndex += 1;
-      m.perk = {
-        kind: "diag",
-        name: `${it.name} gratis`,
-        desc: "Valoración gratuita, que además abre la puerta a recomendar un tratamiento nuevo.",
-        cost: 0
-      };
-    } else if (kind === "doble") {
-      m.perk = { kind: "doble", ...DOUBLE_PERK_TEXT, cost: doublePerkCost(inv, T) };
-    } else if (kind === "mejora") {
-      m.perk = {
-        kind: "mejora",
-        name: "Mejora de tu tratamiento o 10 minutos extra",
-        desc: "Un extra dentro de la sesión que ya ha pagado, a elección del centro.",
-        cost: P.perkUpgradeCost * T
-      };
     } else {
-      m.perk = {
-        kind: "sorpresa",
-        name: "Premio sorpresa",
-        desc: `Un detalle sencillo que elige el centro: ${pool
-          .slice(0, 5)
-          .map((c) => c.name)
-          .join(", ")}.`,
-        cost: poolCost,
-        pool
-      };
+      m.perk = buildPerk(kind as PerkKind, src);
     }
   };
 
@@ -732,7 +855,7 @@ export const chooseReferral = (
  * note for the centre; `sin_aviso` steps bend a number without changing what the
  * programme looks like.
  */
-const relaxationSteps = (candidateCount: number): Array<[string, Relaxation]> => [
+export const relaxationSteps = (candidateCount: number): Array<[string, Relaxation]> => [
   ["ninguna", { capMult: P.cap, earlyAll: false, nonStrict: false, tol: P.tol }],
   ["sin_aviso", { capMult: P.cap, earlyAll: false, nonStrict: false, tol: 0.3 }],
   ["sin_aviso", { capMult: P.cap, earlyAll: false, nonStrict: false, tol: 0.5 }],
@@ -1029,6 +1152,25 @@ export const buildGuarantees = (
 
 /* ------------------------------------------------------------------------------ run */
 
+/**
+ * The referral ladder of a programme: what a recommendation earns, scaled to what a new client
+ * spends in their first year and to the objective and agenda answers. Shared by both generators.
+ */
+export const chooseReferralFor = (
+  cands: Candidate[],
+  est: Estimates,
+  ans: Answers
+): ReferralStep[] => {
+  const newYear = P.repeatShare * est.A + (1 - P.repeatShare) * P.occVisits * est.ticket;
+
+  return chooseReferral(
+    cands,
+    est,
+    OBJECTIVES[ans.objective].ref * (OCCUPANCY[ans.occupancy] ?? OCCUPANCY.o2).ref,
+    newYear
+  );
+};
+
 export const run = (items: CatalogItem[], ans: Answers): EngineResult => {
   const cls = classify(items);
   const est = estimate(cls, ans);
@@ -1096,13 +1238,7 @@ export const run = (items: CatalogItem[], ans: Answers): EngineResult => {
   }
   const yearsD = diamondReal / est.A;
 
-  const newYear = P.repeatShare * est.A + (1 - P.repeatShare) * P.occVisits * est.ticket;
-  const refLad = chooseReferral(
-    cands,
-    est,
-    OBJECTIVES[ans.objective].ref * (OCCUPANCY[ans.occupancy] ?? OCCUPANCY.o2).ref,
-    newYear
-  );
+  const refLad = chooseReferralFor(cands, est, ans);
   const welcome = P.welcomeProgress;
 
   const rx = used.rx;
