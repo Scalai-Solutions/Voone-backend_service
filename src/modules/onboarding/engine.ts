@@ -31,6 +31,8 @@ import type {
   Ladder,
   LadderSegment,
   Milestone,
+  Perk,
+  PerkKind,
   Program,
   ReferralStep,
   RewardOption,
@@ -618,6 +620,82 @@ export const DOUBLE_PERK_TEXT = {
 /** What a double-points perk is reckoned to cost the centre: the investment share of a ticket. */
 export const doublePerkCost = (inv: number, ticket: number): number => inv * ticket;
 
+/**
+ * What a perk is made from: the clinic's diagnosis rows, its pool of cheap items for a surprise, and
+ * the figures their costs are reckoned from. Gathered once and shared, so the engine's own placement
+ * and the tier algorithm's build each perk from the same definition.
+ */
+export interface PerkSources {
+  dias: ClassifiedItem[];
+  pool: Candidate[];
+  poolCost: number;
+  inv: number;
+  ticket: number;
+}
+
+export const perkSourcesFor = (
+  cls: ClassifiedItem[],
+  cands: Candidate[],
+  est: Estimates,
+  inv: number
+): PerkSources => {
+  const ticket = est.ticket;
+  const dias = cls
+    .filter((i) => i.cat === "DIA" && !i.review && !i.prizeOff)
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
+  const pool = cands
+    .filter(
+      (c) =>
+        (c.cat === "COS" || c.cat === "PRE" || c.cost / c.value <= P.surpriseRatio + 1e-9) &&
+        c.cost <= P.surpriseMaxCost * ticket
+    )
+    .sort((a, b) => a.cost - b.cost || (a.id < b.id ? -1 : 1));
+  const poolCost = pool.length ? pool.reduce((s, c) => s + c.cost, 0) / pool.length : 0;
+
+  return { dias, pool, poolCost, inv, ticket };
+};
+
+/**
+ * One perk of `kind`. `occurrence` picks which diagnosis row a free diagnosis uses, rotating
+ * through them when a programme has more than one.
+ */
+export const buildPerk = (kind: PerkKind, src: PerkSources, occurrence = 0): Perk => {
+  if (kind === "diag") {
+    const it = src.dias[occurrence % src.dias.length];
+
+    return {
+      kind: "diag",
+      name: `${it.name} gratis`,
+      desc: "Valoración gratuita, que además abre la puerta a recomendar un tratamiento nuevo.",
+      cost: 0
+    };
+  }
+
+  if (kind === "doble") {
+    return { kind: "doble", ...DOUBLE_PERK_TEXT, cost: doublePerkCost(src.inv, src.ticket) };
+  }
+
+  if (kind === "mejora") {
+    return {
+      kind: "mejora",
+      name: "Mejora de tu tratamiento o 10 minutos extra",
+      desc: "Un extra dentro de la sesión que ya ha pagado, a elección del centro.",
+      cost: P.perkUpgradeCost * src.ticket
+    };
+  }
+
+  return {
+    kind: "sorpresa",
+    name: "Premio sorpresa",
+    desc: `Un detalle sencillo que elige el centro: ${src.pool
+      .slice(0, 5)
+      .map((c) => c.name)
+      .join(", ")}.`,
+    cost: src.poolCost,
+    pool: src.pool
+  };
+};
+
 /** Fill the non-reward milestones, in a fixed order so two runs agree. */
 export const choosePerks = (
   ms: Milestone[],
@@ -626,23 +704,13 @@ export const choosePerks = (
   est: Estimates,
   inv: number
 ): { kinds: string[]; pool: Candidate[]; dias: ClassifiedItem[] } => {
-  const T = est.ticket;
-  const dias = cls
-    .filter((i) => i.cat === "DIA" && !i.review && !i.prizeOff)
-    .sort((a, b) => (a.id < b.id ? -1 : 1));
-  const pool = cands
-    .filter(
-      (c) =>
-        (c.cat === "COS" || c.cat === "PRE" || c.cost / c.value <= P.surpriseRatio + 1e-9) &&
-        c.cost <= P.surpriseMaxCost * T
-    )
-    .sort((a, b) => a.cost - b.cost || (a.id < b.id ? -1 : 1));
+  const src = perkSourcesFor(cls, cands, est, inv);
+  const { dias, pool } = src;
 
   const kinds = (dias.length ? ["diag"] : []).concat(
     ["doble", "mejora"],
     pool.length ? ["sorpresa"] : []
   );
-  const poolCost = pool.length ? pool.reduce((s, c) => s + c.cost, 0) / pool.length : 0;
   const rotation = ["mejora"].concat(pool.length ? ["sorpresa"] : []);
 
   let rotated = 0;
@@ -650,34 +718,10 @@ export const choosePerks = (
 
   const assign = (m: Milestone, kind: string): void => {
     if (kind === "diag") {
-      const it = dias[diaIndex % dias.length];
+      m.perk = buildPerk("diag", src, diaIndex);
       diaIndex += 1;
-      m.perk = {
-        kind: "diag",
-        name: `${it.name} gratis`,
-        desc: "Valoración gratuita, que además abre la puerta a recomendar un tratamiento nuevo.",
-        cost: 0
-      };
-    } else if (kind === "doble") {
-      m.perk = { kind: "doble", ...DOUBLE_PERK_TEXT, cost: doublePerkCost(inv, T) };
-    } else if (kind === "mejora") {
-      m.perk = {
-        kind: "mejora",
-        name: "Mejora de tu tratamiento o 10 minutos extra",
-        desc: "Un extra dentro de la sesión que ya ha pagado, a elección del centro.",
-        cost: P.perkUpgradeCost * T
-      };
     } else {
-      m.perk = {
-        kind: "sorpresa",
-        name: "Premio sorpresa",
-        desc: `Un detalle sencillo que elige el centro: ${pool
-          .slice(0, 5)
-          .map((c) => c.name)
-          .join(", ")}.`,
-        cost: poolCost,
-        pool
-      };
+      m.perk = buildPerk(kind as PerkKind, src);
     }
   };
 
