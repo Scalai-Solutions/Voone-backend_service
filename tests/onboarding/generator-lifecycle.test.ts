@@ -162,7 +162,9 @@ describe("redraftFromLive: a programme keeps the engine that made it", () => {
   });
 
   it("redrafts a programme with no tag at all as the old engine", async () => {
-    const { engineVersion: _dropped, ...untagged } = oldProgram();
+    const untagged: Partial<Program> = { ...oldProgram() };
+
+    delete untagged.engineVersion;
     const { service, created } = serviceFor("v2", live(untagged));
 
     await service.redraftFromLive("clinic-1");
