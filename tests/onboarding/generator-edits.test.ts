@@ -165,6 +165,17 @@ describe("what a new-generator programme allows", () => {
     ).toBe(true);
   });
 
+  it("saves a tier's rules with the multiplier it already has, as the admin screen always sends it", async () => {
+    const program = newProgram();
+    const draft = draftOf(program);
+
+    // Oro's multiplier is 1.1. The screen sends it with every save, changed or not.
+    await draft.service.setTierRules("c1", "p1", "oro", { multiplier: 1.1, discountPercent: 5 });
+
+    expect(draft.writes).toHaveLength(1);
+    expect(outputOf(draft).rec.every).toBe(program.rec.every);
+  });
+
   it("lets the clinic choose the recurring reward, and clears its note, keeping the cycle", async () => {
     const program = newProgram();
     const draft = draftOf(program);

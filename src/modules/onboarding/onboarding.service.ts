@@ -16,7 +16,7 @@ import {
 } from "./benefit-lines";
 import { prizeSignature, toEngineCatalog, type CatalogRepository } from "./catalog.repository";
 import { blockingReview, run } from "./engine";
-import { ANSWER_LIMITS, FREQ_BUCKETS, TICKET_BUCKETS } from "./engine.config";
+import { ANSWER_LIMITS, FREQ_BUCKETS, TICKET_BUCKETS, tierBenefitOf } from "./engine.config";
 import { classify, estimate, manualCandidates } from "./engine";
 import type {
   Answers,
@@ -612,9 +612,15 @@ export class OnboardingService {
       programId,
       "Solo se pueden editar los beneficios de un borrador. Genera un borrador nuevo para editar un programa activo.",
       async (program, answers) => {
-        // The multipliers are what the algorithm's thresholds were built with.
-        if (input.multiplier !== undefined && isNewGenerator(program))
+        // The multipliers are what the algorithm's thresholds were built with. The admin screen sends
+        // the multiplier with every save, so only a CHANGED one is refused.
+        if (
+          input.multiplier !== undefined &&
+          isNewGenerator(program) &&
+          Math.abs(input.multiplier - tierBenefitOf(tier, program.tierRules).mult) > 1e-9
+        ) {
           return refuseStructure(program)!;
+        }
 
         let base = program;
         let birthday: TierRulesChange["birthday"] = input.birthday === null ? null : undefined;
