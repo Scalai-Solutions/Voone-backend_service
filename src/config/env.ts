@@ -123,6 +123,11 @@ const envSchema = z.object({
   // loop, which is the only reason to separate them.
   WALLET_WORKER_IN_PROCESS: booleanEnv,
 
+  // Which engine builds a NEW onboarding programme: "v1" is the original engine, "v2" the team's tier
+  // algorithm (Algoritmo_2, Preset A). "v1" by default, so shipping the code changes no clinic; a
+  // stored programme is never regenerated because of this setting, and keeps the engine that made it.
+  ONBOARDING_GENERATOR: z.enum(["v1", "v2"]).default("v1"),
+
   // The central notification dispatcher: ONE daily job that runs every time-based automation
   // (birthday, inactive bono, review request, monthly referral push). Defaults to 09:00
   // Europe/Madrid. Every send is idempotent, so a restart or a second replica cannot duplicate.
