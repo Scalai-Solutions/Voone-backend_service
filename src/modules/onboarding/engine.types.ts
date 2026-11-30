@@ -1,3 +1,5 @@
+import type { FrequencyKey } from "./tier-algorithm";
+
 /**
  * The onboarding engine's vocabulary.
  *
@@ -186,6 +188,20 @@ export interface Ladder {
   last: Milestone;
 }
 
+/**
+ * What a programme built by the tier algorithm remembers about how it was built, so that redrafting
+ * it asks the same question and an edit knows which rules apply. Absent on every programme the old
+ * engine made.
+ */
+export interface AlgorithmMeta {
+  /** The generator's own version, as stamped in `engineVersion`. */
+  version: string;
+  /** The visit frequency the clinic's programme was built for (one of the algorithm's six). */
+  frequency: FrequencyKey;
+  /** How many visits in the first Bronce milestone sits: Voone staff choose 1 or 1.25 when onboarding. */
+  firstMilestoneVisits: 1 | 1.25;
+}
+
 export interface Estimates {
   segment: Segment;
   /** Estimated from the catalogue. */
@@ -318,6 +334,8 @@ export interface Program {
   /** Real problems the centre must resolve before approving. Blocking. */
   review: string[];
   guarantees: Array<[string, boolean]>;
+  /** Set only on a programme the tier algorithm built. */
+  algorithm?: AlgorithmMeta;
   totalCost: number;
   perkCost: number;
   costPct: number;
