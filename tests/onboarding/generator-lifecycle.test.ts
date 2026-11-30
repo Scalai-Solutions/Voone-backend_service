@@ -236,14 +236,17 @@ describe("compareFiveYears replays the generator that made the programme", () =>
     configVersion: program.configVersion
   });
 
-  it("compares a new-generator programme with itself when it has no stored baseline, not with the old engine's", () => {
+  it("does not compare a new-generator programme with the old engine's plan, nor with one still undecided", () => {
     const program = runTierAlgorithm(toEngineCatalog(rows as never), ANSWERS);
 
     if (isEngineError(program)) throw new Error(program.error);
 
+    // No stored baseline, so it is replayed: with the new generator (never the old engine, which
+    // would show a spurious difference), and that replay still has steps nobody has chosen.
     const comparison = compareFiveYears(stored(program));
 
-    expect(comparison.delta).toBe(0);
+    expect(comparison.delta).toBeNull();
+    expect(comparison.reason).toMatch(/no gift chosen/);
     expect(comparison.reason).not.toMatch(/made with engine/);
   });
 

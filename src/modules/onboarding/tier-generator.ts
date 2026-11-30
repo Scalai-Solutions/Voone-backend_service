@@ -9,6 +9,7 @@ import {
   chooseTypedRewards,
   classify,
   estimate,
+  esNum,
   eurText,
   perkSourcesFor,
   realThresholds,
@@ -136,6 +137,12 @@ export const runTierAlgorithm = (
 
   // Each milestone remembers what kind of step it is, so an edit can keep it that.
   for (const m of lad.ms) m.slot = kinds.get(m.n);
+
+  if (Math.abs(catalogueEstimate.visits - visits) > 1e-9) {
+    adapt.push(
+      `Tu programa se ha montado para ${esNum(visits)} visitas al año, la opción más cercana a las ${esNum(catalogueEstimate.visits)} que indicas.`
+    );
+  }
 
   if (diagnosisFellBack) {
     adapt.push(

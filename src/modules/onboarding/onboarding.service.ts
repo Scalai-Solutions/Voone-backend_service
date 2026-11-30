@@ -32,6 +32,7 @@ import { placeMembersOnProgram } from "./runtime/placement";
 import { parsePerkValues, PERK_VALUE_KEYS, type PerkValues } from "./runtime/savings";
 import { recalibrationAdvice, type RecalibrationAdvice } from "./runtime/rules";
 import { checkSlotKind, isNewGenerator, refuseSlotEdit, refuseStructure } from "./tier-edits";
+import { pendingNotesFor } from "./tier-pending";
 import { runTierAlgorithm } from "./tier-generator";
 import {
   rewardFor,
@@ -87,6 +88,9 @@ export interface OnboardingEstimates {
   unclassified: Array<{ externalId: string; name: string }>;
 }
 
+export const ENGINE_CHANGE_REFUSAL =
+  "Este centro ya tiene un programa activo hecho con otro motor. Pasarlo al algoritmo nuevo, o volver al anterior, es un paso aparte que todavía no está disponible.";
+
 /** Which engine builds a draft or a preview, and how its first Bronce milestone is placed. */
 export interface DraftOptions {
   /** Defaults to the configured generator, which is the old engine unless the setting says otherwise. */
@@ -103,12 +107,38 @@ export class OnboardingService {
     private readonly defaultGeneratorFor: () => Generator = defaultGenerator
   ) {}
 
-  private generate(catalog: CatalogItem[], answers: Answers, options: DraftOptions): EngineResult {
-    const generator = options.generator ?? this.defaultGeneratorFor();
-
+  private generate(
+    catalog: CatalogItem[],
+    answers: Answers,
+    options: DraftOptions,
+    generator: Generator
+  ): EngineResult {
     return generator === "v2"
       ? runTierAlgorithm(catalog, answers, { firstMilestoneVisits: options.firstMilestoneVisits })
       : run(catalog, answers);
+  }
+
+  /**
+   * Which engine a draft is made with. With nothing asked, a clinic that has a live programme gets
+   * that programme's engine, and only a clinic with none gets the configured one: turning the setting
+   * on must not move a live programme to another engine the next time someone makes a draft. Asking
+   * for the other engine than the live programme's is a migration, which has its own step and is not
+   * available yet, so it is refused, except for a preview, which stores nothing.
+   */
+  private async generatorFor(
+    clinicId: string,
+    options: DraftOptions,
+    mayDiffer: boolean
+  ): Promise<Generator> {
+    const live = await this.active(clinicId);
+    const liveGenerator = live ? generatorOf(live.output as unknown as Program) : null;
+    const generator = options.generator ?? liveGenerator ?? this.defaultGeneratorFor();
+
+    if (liveGenerator && generator !== liveGenerator && !mayDiffer) {
+      throw new OnboardingError(ENGINE_CHANGE_REFUSAL, 409);
+    }
+
+    return generator;
   }
 
   /**
@@ -180,7 +210,8 @@ export class OnboardingService {
     }
 
     const engineCatalog = toEngineCatalog(rows);
-    const result = this.generate(engineCatalog, answers, options);
+    const generator = await this.generatorFor(clinicId, options, false);
+    const result = this.generate(engineCatalog, answers, options, generator);
 
     if (isEngineError(result)) {
       // The engine's refusals are written for the centre to read and act on, so they are
@@ -240,7 +271,8 @@ export class OnboardingService {
       );
     }
 
-    const result = this.generate(toEngineCatalog(rows), answers, options);
+    const generator = await this.generatorFor(clinicId, options, true);
+    const result = this.generate(toEngineCatalog(rows), answers, options, generator);
 
     if (isEngineError(result)) throw new OnboardingError((result as EngineError).error);
 
@@ -381,12 +413,33 @@ export class OnboardingService {
       }
 
       const output = draft.output as unknown as Program;
+      const live = await tx.onboardingProgram.findFirst({
+        where: { clinicId, status: OnboardingProgramStatus.ACTIVO }
+      });
+
+      // A draft made by the other engine than the live programme's would replace it: that is a
+      // migration, not a publish.
+      if (live && generatorOf(live.output as unknown as Program) !== generatorOf(output)) {
+        throw new OnboardingError(ENGINE_CHANGE_REFUSAL, 409);
+      }
+
       // The cost note is information, not a defect: it never blocks (see `INFORMATIONAL_NOTES`).
       const review = blockingReview(Array.isArray(output?.review) ? output.review : []);
 
       if (review.length) {
         throw new OnboardingError(
           `El programa tiene avisos que resolver antes de activarlo: ${review.join(" ")}`,
+          409
+        );
+      }
+
+      // Checked on the programme itself, not only on the notes derived from it: a step with no gift
+      // chosen must never go live, whatever any edit did or did not do to the notes.
+      const undecided = generatorOf(output) === "v2" ? pendingNotesFor(output) : [];
+
+      if (undecided.length) {
+        throw new OnboardingError(
+          `El programa tiene pasos sin regalo elegido: ${undecided.join(" ")}`,
           409
         );
       }

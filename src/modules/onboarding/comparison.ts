@@ -2,6 +2,7 @@ import { calcDefaults, simulate5y, type CalcInput, type CalcYear } from "./calcu
 import { run } from "./engine";
 import { CONFIG_VERSION, ENGINE_VERSION } from "./engine.config";
 import { ALGORITHM_ENGINE_VERSION, generatorOf } from "./generator";
+import { recurringUndecided, undecidedRewards } from "./tier-pending";
 import { runTierAlgorithm } from "./tier-generator";
 import type { Answers, CatalogItem, Program } from "./engine.types";
 import { isEngineError } from "./engine.types";
@@ -42,6 +43,8 @@ export interface Comparison {
 
 const REBUILT =
   "Recommendation rebuilt with the current engine; it may differ from the plan originally proposed.";
+const BASELINE_INCOMPLETE =
+  "The recommendation could not be compared: it still has steps with no gift chosen (and so no cost), which would make any difference meaningless. It can be compared once every step is defined.";
 const UNAVAILABLE =
   "The original recommendation could not be recalculated from the data stored with this programme.";
 
@@ -116,12 +119,23 @@ export const compareFiveYears = (stored: {
 
   if (baseline && typeof baseline === "object") then = simulate(baseline, inputs);
 
-  if (!then) {
+  // A new-generator recommendation with steps nobody had chosen costs those at nothing, so the
+  // plan the admin completed would always look worse than it. Better to say it cannot be compared.
+  const incomplete = (p: Program): boolean =>
+    generatorOf(p) === "v2" && (undecidedRewards(p).length > 0 || recurringUndecided(p));
+
+  if (then && baseline && incomplete(baseline)) {
+    then = null;
+    reason = BASELINE_INCOMPLETE;
+  } else if (!then) {
     const rebuilt = replay(stored.catalogSnapshot, answers, current);
 
     then = rebuilt ? simulate(rebuilt, inputs) : null;
 
-    if (!then) {
+    if (rebuilt && incomplete(rebuilt)) {
+      then = null;
+      reason = BASELINE_INCOMPLETE;
+    } else if (!then) {
       reason = UNAVAILABLE;
     } else {
       // Today's version of the engine that made the programme, not of the other one.

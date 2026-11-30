@@ -86,7 +86,7 @@ const rewardSlot = (
 
   // A perk is given a reward slot; so is a reward nobody has chosen yet (an undecided step of the
   // tier algorithm), which has none. A tier step, or no such milestone, has no slot.
-  if (type !== "ventaja" && type !== "premio") return null;
+  if (type !== "ventaja" && !(type === "premio" && generatorOf(program) === "v2")) return null;
 
   const next = structuredClone(program);
   const slot = next.lad.ms[i];

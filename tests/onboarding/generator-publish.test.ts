@@ -133,9 +133,11 @@ describe("publishing a new-generator draft", () => {
   });
 
   it("is refused until the very last step is chosen, then goes live", async () => {
-    const { fresh, old } = programs();
+    const { fresh } = programs();
+    // The live programme is the new generator's too: replacing the other engine's is a migration,
+    // which publishing refuses.
     const db = database([
-      rowOf("live", OnboardingProgramStatus.ACTIVO, old),
+      rowOf("live", OnboardingProgramStatus.ACTIVO, structuredClone(fresh)),
       rowOf("d1", OnboardingProgramStatus.BORRADOR, fresh)
     ]);
     const service = new OnboardingService(db.prisma, catalogue);
