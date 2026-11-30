@@ -191,3 +191,21 @@ describe("the two generators' version tags never overlap", () => {
     expect(generatorOf({ engineVersion: ALGORITHM_ENGINE_VERSION })).toBe("v2");
   });
 });
+
+describe("the questions screen is told which engine a new draft would use", () => {
+  const estimatesFor = async (live: Program | null, setting: "v1" | "v2") => {
+    const db = database(live ? [rowOf("live", OnboardingProgramStatus.ACTIVO, live)] : []);
+
+    return new OnboardingService(db.prisma, catalogue, () => setting).estimatesFor("c1");
+  };
+
+  it("is the configured engine for a clinic with no live programme", async () => {
+    expect((await estimatesFor(null, "v1")).generator).toBe("v1");
+    expect((await estimatesFor(null, "v2")).generator).toBe("v2");
+  });
+
+  it("is the live programme's engine for a clinic that has one, whatever the setting", async () => {
+    expect((await estimatesFor(oldProgram(), "v2")).generator).toBe("v1");
+    expect((await estimatesFor(newProgram(), "v1")).generator).toBe("v2");
+  });
+});

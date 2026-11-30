@@ -84,6 +84,11 @@ export interface OnboardingEstimates {
   limits: { ticket: { min: number; max: number }; visits: { min: number; max: number } };
   ticketBuckets: Array<{ id: string; label: string; value: number }>;
   freqBuckets: Array<{ id: string; label: string }>;
+  /**
+   * The engine a new draft would be made with: the live programme's if the clinic has one, otherwise
+   * the configured one. The questions screen asks the first-milestone question only for the new one.
+   */
+  generator: Generator;
   /** Rows the centre must categorise before a programme can be approved. */
   unclassified: Array<{ externalId: string; name: string }>;
 }
@@ -183,6 +188,7 @@ export class OnboardingService {
       },
       ticketBuckets: buckets.map((b) => ({ id: b.id, label: b.label, value: b.value })),
       freqBuckets: FREQ_BUCKETS.map((b) => ({ id: b.id, label: b.label })),
+      generator: await this.generatorFor(clinicId, {}, true),
       unclassified: classified
         .filter((i) => i.review)
         .map((i) => ({ externalId: i.id, name: i.name }))
