@@ -31,6 +31,7 @@ import { defaultGenerator, generatorOf, type Generator } from "./generator";
 import { placeMembersOnProgram } from "./runtime/placement";
 import { parsePerkValues, PERK_VALUE_KEYS, type PerkValues } from "./runtime/savings";
 import { recalibrationAdvice, type RecalibrationAdvice } from "./runtime/rules";
+import { checkSlotKind, isNewGenerator, refuseSlotEdit, refuseStructure } from "./tier-edits";
 import { runTierAlgorithm } from "./tier-generator";
 import {
   rewardFor,
@@ -558,6 +559,10 @@ export class OnboardingService {
       programId,
       "Solo se pueden editar los beneficios de un borrador. Genera un borrador nuevo para editar un programa activo.",
       async (program, answers) => {
+        // The multipliers are what the algorithm's thresholds were built with.
+        if (input.multiplier !== undefined && isNewGenerator(program))
+          return refuseStructure(program)!;
+
         let base = program;
         let birthday: TierRulesChange["birthday"] = input.birthday === null ? null : undefined;
 
@@ -701,10 +706,22 @@ export class OnboardingService {
       clinicId,
       programId,
       "Solo se pueden cambiar los premios de un borrador. Genera un borrador nuevo para editar un programa activo.",
-      async (program, answers) =>
-        "alternative" in choice
-          ? swapReward(program, answers, milestone, choice.alternative)
-          : this.applyChoice(clinicId, program, answers, milestone, choice)
+      async (program, answers) => {
+        // A new-generator programme keeps each step what the algorithm made it: only the gift
+        // changes, within the step's kind.
+        const refusal = isNewGenerator(program) ? refuseSlotEdit(program, milestone, choice) : null;
+
+        if (refusal) return { ok: false, reason: refusal };
+
+        const result =
+          "alternative" in choice
+            ? swapReward(program, answers, milestone, choice.alternative)
+            : await this.applyChoice(clinicId, program, answers, milestone, choice);
+        const wrongKind =
+          result.ok && isNewGenerator(program) ? checkSlotKind(result.program, milestone) : null;
+
+        return wrongKind ? { ok: false, reason: wrongKind } : result;
+      }
     );
   }
 
@@ -721,6 +738,10 @@ export class OnboardingService {
       programId,
       "Solo se pueden añadir premios a un borrador. Genera un borrador nuevo para editar un programa activo.",
       async (program, answers) => {
+        const refusal = refuseStructure(program);
+
+        if (refusal) return refusal;
+
         const slot = insertMilestone(program, band, realSpend);
 
         if (!slot.ok) return slot;
@@ -740,7 +761,7 @@ export class OnboardingService {
       clinicId,
       programId,
       "Solo se pueden quitar premios de un borrador. Genera un borrador nuevo para editar un programa activo.",
-      async (program) => removeMilestone(program, milestone)
+      async (program) => refuseStructure(program) ?? removeMilestone(program, milestone)
     );
   }
 
@@ -814,7 +835,7 @@ export class OnboardingService {
       clinicId,
       programId,
       "Solo se puede cambiar el gasto de un borrador. Genera un borrador nuevo para editar un programa activo.",
-      async (program) => moveMilestone(program, milestone, realSpend)
+      async (program) => refuseStructure(program) ?? moveMilestone(program, milestone, realSpend)
     );
   }
 
@@ -828,7 +849,7 @@ export class OnboardingService {
       clinicId,
       programId,
       "Solo se puede cambiar el gasto de un borrador. Genera un borrador nuevo para editar un programa activo.",
-      async (program) => setRecurringEvery(program, realSpend)
+      async (program) => refuseStructure(program) ?? setRecurringEvery(program, realSpend)
     );
   }
 

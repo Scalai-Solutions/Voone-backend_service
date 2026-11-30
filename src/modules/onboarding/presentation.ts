@@ -3,6 +3,7 @@ import { blockingReview, informationalNotes } from "./engine";
 import { MIN_TENURE, P, TIERS, TIER_NAMES, tierBenefitOf } from "./engine.config";
 import type { AlgorithmMeta, ChosenReward, Program, TierCode } from "./engine.types";
 import { generatorOf, type Generator } from "./generator";
+import { recurringUndecided, undecidedRewards } from "./tier-pending";
 import { birthdayTitle, itemsTitle, rewardTitle } from "./reward-title";
 import { bandRange } from "./ladder-edit";
 import { spendRange } from "./threshold";
@@ -317,19 +318,9 @@ export const presentProgram = (
       ? {
           generator: generatorOf(program),
           ...(program.algorithm ? { algorithm: program.algorithm } : {}),
-          pendingMilestones: pendingMilestones(program),
-          recurringPending: recurringPending(program)
+          pendingMilestones: undecidedRewards(program).map((m) => m.n),
+          recurringPending: recurringUndecided(program)
         }
       : {})
   };
 };
-
-/** Rewards on the ladder that have no gift chosen yet: nothing is issued at them until one is. */
-const pendingMilestones = (program: Program): number[] =>
-  program.lad.ms
-    .filter((m) => m.type === "premio" && !program.chosen.some((c) => c.m.n === m.n))
-    .map((m) => m.n);
-
-/** The repeating reward has no item and was not turned into double points, a surprise or free text. */
-const recurringPending = (program: Program): boolean =>
-  program.rec.o.items.length === 0 && !program.rec.special;

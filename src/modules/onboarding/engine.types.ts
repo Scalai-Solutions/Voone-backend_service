@@ -1,4 +1,5 @@
 import type { FrequencyKey } from "./tier-algorithm";
+import type { SlotKind } from "./tier-algorithm-slots";
 
 /**
  * The onboarding engine's vocabulary.
@@ -158,6 +159,12 @@ export interface Milestone {
   /** True in the first segment, where only `early` categories are normally allowed. */
   early?: boolean;
   perk?: Perk;
+  /**
+   * Only on a programme the tier algorithm built: what kind of step this is (a product gift, a
+   * treatment gift, a perk, a tier-up, or one still to be chosen). Edits read it to keep a step what
+   * the algorithm made it. Absent on every programme the old engine made.
+   */
+  slot?: SlotKind;
 }
 
 export interface LadderSegment {
