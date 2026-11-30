@@ -19,7 +19,8 @@ import { classify, isGiftable } from "../../modules/onboarding/engine";
 import { TIERS } from "../../modules/onboarding/engine.config";
 import type { CategoryCode, Program, TierCode } from "../../modules/onboarding/engine.types";
 import {
-  answersSchema,
+  draftBodySchema,
+  splitDraftBody,
   catalogPatchSchema,
   catalogReplaceSchema,
   csvImportSchema,
@@ -283,8 +284,8 @@ export const createOnboardingRouter = (deps: OnboardingRouterDeps): Router => {
     requireStaff,
     asyncHandler(async (req, res) => {
       const clinicId = await clinicOr404(req.params.clinicId);
-      const answers = parse(answersSchema, req.body);
-      const draft = await deps.onboarding.createDraft(clinicId, answers);
+      const { answers, options } = splitDraftBody(parse(draftBodySchema, req.body));
+      const draft = await deps.onboarding.createDraft(clinicId, answers, options);
 
       res.status(201).json(forAdmin(draft));
     })
@@ -315,8 +316,8 @@ export const createOnboardingRouter = (deps: OnboardingRouterDeps): Router => {
     requireStaff,
     asyncHandler(async (req, res) => {
       const clinicId = await clinicOr404(req.params.clinicId);
-      const answers = parse(answersSchema, req.body);
-      const program = await deps.onboarding.preview(clinicId, answers);
+      const { answers, options } = splitDraftBody(parse(draftBodySchema, req.body));
+      const program = await deps.onboarding.preview(clinicId, answers, options);
 
       res.json({
         program: presentProgram(program, { forAdmin: true }),

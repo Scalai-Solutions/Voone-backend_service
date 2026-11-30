@@ -1,6 +1,8 @@
 import { calcDefaults, simulate5y, type CalcInput, type CalcYear } from "./calculator";
 import { run } from "./engine";
 import { CONFIG_VERSION, ENGINE_VERSION } from "./engine.config";
+import { ALGORITHM_ENGINE_VERSION, generatorOf } from "./generator";
+import { runTierAlgorithm } from "./tier-generator";
 import type { Answers, CatalogItem, Program } from "./engine.types";
 import { isEngineError } from "./engine.types";
 import { OnboardingError } from "./onboarding.service";
@@ -59,11 +61,18 @@ const simulate = (program: Program, inputs: CalcInput): CalcYear[] | null => {
 };
 
 /** The engine re-run on the stored snapshot, or null: never throws, a corrupt snapshot is just that. */
-const replay = (catalogSnapshot: unknown, answers: Answers): Program | null => {
+const replay = (catalogSnapshot: unknown, answers: Answers, made: Program): Program | null => {
   if (!Array.isArray(catalogSnapshot) || catalogSnapshot.length === 0) return null;
 
   try {
-    const result = run(catalogSnapshot as CatalogItem[], answers);
+    // The engine that made the programme: replaying a new-generator programme with the old engine
+    // would compare it with a plan nobody proposed.
+    const result =
+      generatorOf(made) === "v2"
+        ? runTierAlgorithm(catalogSnapshot as CatalogItem[], answers, {
+            firstMilestoneVisits: made.algorithm?.firstMilestoneVisits
+          })
+        : run(catalogSnapshot as CatalogItem[], answers);
 
     // The engine's own refusal is written for the centre; here it only means "nothing to compare".
     return isEngineError(result) ? null : (result as Program);
@@ -108,19 +117,21 @@ export const compareFiveYears = (stored: {
   if (baseline && typeof baseline === "object") then = simulate(baseline, inputs);
 
   if (!then) {
-    const rebuilt = replay(stored.catalogSnapshot, answers);
+    const rebuilt = replay(stored.catalogSnapshot, answers, current);
 
     then = rebuilt ? simulate(rebuilt, inputs) : null;
 
     if (!then) {
       reason = UNAVAILABLE;
     } else {
+      // Today's version of the engine that made the programme, not of the other one.
+      const todayEngine = generatorOf(current) === "v2" ? ALGORITHM_ENGINE_VERSION : ENGINE_VERSION;
       const moved =
-        (stored.engineVersion && stored.engineVersion !== ENGINE_VERSION) ||
+        (stored.engineVersion && stored.engineVersion !== todayEngine) ||
         (stored.configVersion && stored.configVersion !== CONFIG_VERSION);
 
       reason = moved
-        ? `${REBUILT} The programme was made with engine ${stored.engineVersion} and config ${stored.configVersion}; today it is engine ${ENGINE_VERSION} and config ${CONFIG_VERSION}.`
+        ? `${REBUILT} The programme was made with engine ${stored.engineVersion} and config ${stored.configVersion}; today it is engine ${todayEngine} and config ${CONFIG_VERSION}.`
         : REBUILT;
     }
   }

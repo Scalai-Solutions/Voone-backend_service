@@ -48,6 +48,27 @@ export const answersSchema = z.object({
   members: z.enum(["m1", "m2", "m3", "m4"]).optional()
 });
 
+/**
+ * The body of "make a draft" and "preview": the answers, and optionally which generator builds it
+ * and where the first Bronce milestone sits (the new generator only; 1 or 1.25 visits). Staff
+ * choose them while onboarding a clinic. They are options, not answers: `splitDraftBody` keeps them
+ * out of the answers that are stored, so a redraft replays the answers and never an option.
+ */
+export const draftBodySchema = answersSchema.extend({
+  generator: z.enum(["v1", "v2"], { message: "El generador tiene que ser v1 o v2" }).optional(),
+  firstMilestoneVisits: z
+    .union([z.literal(1), z.literal(1.25)], {
+      message: "El primer premio puede estar a 1 o a 1,25 visitas"
+    })
+    .optional()
+});
+
+export const splitDraftBody = (body: z.infer<typeof draftBodySchema>) => {
+  const { generator, firstMilestoneVisits, ...answers } = body;
+
+  return { answers, options: { generator, firstMilestoneVisits } };
+};
+
 const catalogItemShape = {
   externalId: z.string().trim().min(1).max(64).optional(),
   name: z.string().trim().min(1, "Falta el nombre").max(120, "El nombre es demasiado largo"),

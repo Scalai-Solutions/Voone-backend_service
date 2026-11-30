@@ -1,7 +1,8 @@
 import { benefitLinesFor, visibleBenefits, type PresentedBenefitLine } from "./benefit-lines";
 import { blockingReview, informationalNotes } from "./engine";
 import { MIN_TENURE, P, TIERS, TIER_NAMES, tierBenefitOf } from "./engine.config";
-import type { ChosenReward, Program, TierCode } from "./engine.types";
+import type { AlgorithmMeta, ChosenReward, Program, TierCode } from "./engine.types";
+import { generatorOf, type Generator } from "./generator";
 import { birthdayTitle, itemsTitle, rewardTitle } from "./reward-title";
 import { bandRange } from "./ladder-edit";
 import { spendRange } from "./threshold";
@@ -147,6 +148,18 @@ export interface PresentedProgram {
    * unless the programme is presented for an admin: a centre's own view carries no warnings.
    */
   notes: string[];
+  /**
+   * ADMIN ONLY, like the fields below it: which engine made the programme. A programme from the tier
+   * algorithm has steps the clinic must choose by hand and edits that would stop it being the
+   * algorithm's, so the admin screen shows and hides controls from this.
+   */
+  generator?: Generator;
+  /** New generator only: how it was built (frequency, where the first Bronce milestone sits). */
+  algorithm?: AlgorithmMeta;
+  /** Milestone numbers (`n`) of rewards with no gift chosen yet. Each blocks publishing until chosen. */
+  pendingMilestones?: number[];
+  /** Diamante's repeating reward has no gift chosen yet. Blocks publishing until chosen. */
+  recurringPending?: boolean;
 }
 
 /**
@@ -299,6 +312,24 @@ export const presentProgram = (
 
     adaptations: program.adapt.filter((note) => !note.startsWith(COST_NOTE_PREFIX)),
     review: blockingReview(program.review),
-    notes: options.forAdmin ? informationalNotes(program.review) : []
+    notes: options.forAdmin ? informationalNotes(program.review) : [],
+    ...(options.forAdmin
+      ? {
+          generator: generatorOf(program),
+          ...(program.algorithm ? { algorithm: program.algorithm } : {}),
+          pendingMilestones: pendingMilestones(program),
+          recurringPending: recurringPending(program)
+        }
+      : {})
   };
 };
+
+/** Rewards on the ladder that have no gift chosen yet: nothing is issued at them until one is. */
+const pendingMilestones = (program: Program): number[] =>
+  program.lad.ms
+    .filter((m) => m.type === "premio" && !program.chosen.some((c) => c.m.n === m.n))
+    .map((m) => m.n);
+
+/** The repeating reward has no item and was not turned into double points, a surprise or free text. */
+const recurringPending = (program: Program): boolean =>
+  program.rec.o.items.length === 0 && !program.rec.special;

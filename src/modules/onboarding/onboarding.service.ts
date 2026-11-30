@@ -16,19 +16,22 @@ import {
 } from "./benefit-lines";
 import { prizeSignature, toEngineCatalog, type CatalogRepository } from "./catalog.repository";
 import { blockingReview, run } from "./engine";
-import {
-  ANSWER_LIMITS,
-  CONFIG_VERSION,
-  ENGINE_VERSION,
-  FREQ_BUCKETS,
-  TICKET_BUCKETS
-} from "./engine.config";
+import { ANSWER_LIMITS, FREQ_BUCKETS, TICKET_BUCKETS } from "./engine.config";
 import { classify, estimate, manualCandidates } from "./engine";
-import type { Answers, CatalogItem, EngineError, Program, TierCode } from "./engine.types";
+import type {
+  Answers,
+  CatalogItem,
+  EngineError,
+  EngineResult,
+  Program,
+  TierCode
+} from "./engine.types";
 import { isEngineError } from "./engine.types";
+import { defaultGenerator, generatorOf, type Generator } from "./generator";
 import { placeMembersOnProgram } from "./runtime/placement";
 import { parsePerkValues, PERK_VALUE_KEYS, type PerkValues } from "./runtime/savings";
 import { recalibrationAdvice, type RecalibrationAdvice } from "./runtime/rules";
+import { runTierAlgorithm } from "./tier-generator";
 import {
   rewardFor,
   swapRecurring,
@@ -83,11 +86,29 @@ export interface OnboardingEstimates {
   unclassified: Array<{ externalId: string; name: string }>;
 }
 
+/** Which engine builds a draft or a preview, and how its first Bronce milestone is placed. */
+export interface DraftOptions {
+  /** Defaults to the configured generator, which is the old engine unless the setting says otherwise. */
+  generator?: Generator;
+  /** New generator only: 1 or 1.25 visits to the first milestone (1.25 when omitted). */
+  firstMilestoneVisits?: 1 | 1.25;
+}
+
 export class OnboardingService {
   constructor(
     private readonly prisma: PrismaClient,
-    private readonly catalog: CatalogRepository
+    private readonly catalog: CatalogRepository,
+    /** The generator a new programme gets when the caller does not say. Injected so a test can set it. */
+    private readonly defaultGeneratorFor: () => Generator = defaultGenerator
   ) {}
+
+  private generate(catalog: CatalogItem[], answers: Answers, options: DraftOptions): EngineResult {
+    const generator = options.generator ?? this.defaultGeneratorFor();
+
+    return generator === "v2"
+      ? runTierAlgorithm(catalog, answers, { firstMilestoneVisits: options.firstMilestoneVisits })
+      : run(catalog, answers);
+  }
 
   /**
    * What the catalogue implies, before any answer is given.
@@ -144,7 +165,11 @@ export class OnboardingService {
    * reproduced: the engine reads prices and ids that the centre may edit the next day,
    * and "what exactly did this centre approve" has to stay answerable.
    */
-  async createDraft(clinicId: string, answers: Answers): Promise<OnboardingProgram> {
+  async createDraft(
+    clinicId: string,
+    answers: Answers,
+    options: DraftOptions = {}
+  ): Promise<OnboardingProgram> {
     const rows = await this.catalog.listForClinic(clinicId);
 
     if (!rows.length) {
@@ -154,7 +179,7 @@ export class OnboardingService {
     }
 
     const engineCatalog = toEngineCatalog(rows);
-    const result = run(engineCatalog, answers);
+    const result = this.generate(engineCatalog, answers, options);
 
     if (isEngineError(result)) {
       // The engine's refusals are written for the centre to read and act on, so they are
@@ -180,8 +205,10 @@ export class OnboardingService {
           clinicId,
           version: (latest?.version ?? 0) + 1,
           status: OnboardingProgramStatus.BORRADOR,
-          engineVersion: ENGINE_VERSION,
-          configVersion: CONFIG_VERSION,
+          // The programme's own tags: the old engine's constants for a 1.x programme, the new
+          // generator's for a 2.x one.
+          engineVersion: program.engineVersion,
+          configVersion: program.configVersion,
           answers: answers as unknown as object,
           // The engine's untouched output rides inside the stored output as the baseline of the
           // five-year comparison. Replaying the snapshot later cannot stand in for it: the engine
@@ -203,7 +230,7 @@ export class OnboardingService {
    * commits to one. Same engine, same catalogue read, same refusals — only the insert is
    * skipped, so what the preview shows is exactly what saving would store.
    */
-  async preview(clinicId: string, answers: Answers): Promise<Program> {
+  async preview(clinicId: string, answers: Answers, options: DraftOptions = {}): Promise<Program> {
     const rows = await this.catalog.listForClinic(clinicId);
 
     if (!rows.length) {
@@ -212,7 +239,7 @@ export class OnboardingService {
       );
     }
 
-    const result = run(toEngineCatalog(rows), answers);
+    const result = this.generate(toEngineCatalog(rows), answers, options);
 
     if (isEngineError(result)) throw new OnboardingError((result as EngineError).error);
 
@@ -298,7 +325,14 @@ export class OnboardingService {
       );
     }
 
-    return this.createDraft(clinicId, live.answers as unknown as Answers);
+    // The live programme's own generator, never the configured one: redrafting must not silently
+    // move a programme to another engine. A programme with no tag is the old engine.
+    const output = live.output as unknown as Program;
+
+    return this.createDraft(clinicId, live.answers as unknown as Answers, {
+      generator: generatorOf(output),
+      firstMilestoneVisits: output.algorithm?.firstMilestoneVisits
+    });
   }
 
   /** The clinic's current draft, or null when it has none. */
