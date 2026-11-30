@@ -1,0 +1,1854 @@
+{
+  "preset_a_rewards": {
+    "bronze milestone 1": "retail_product",
+    "bronze milestone 2": "diagnosis_cross_sell",
+    "bronze milestone 3": "booster_x2",
+    "bronze to silver": "silver_tier_benefits",
+    "silver milestone 1": "low_cost_treatment",
+    "silver milestone 2": "booster_x2",
+    "silver milestone 3": "surprise_reward",
+    "silver milestone 4": "low_cost_treatment",
+    "silver milestone 5": "low_cost_treatment",
+    "silver to gold": "gold_tier_benefits",
+    "gold milestone 1": "retail_product",
+    "gold milestone 2": "low_cost_treatment",
+    "gold milestone 3": "surprise_reward",
+    "gold milestone 4": "low_cost_treatment",
+    "gold milestone 5": "low_cost_treatment",
+    "gold milestone 6": "retail_product",
+    "gold to platinum": "platinum_tier_benefits",
+    "platinum milestone 1": "tbd",
+    "platinum milestone 2": "tbd",
+    "platinum milestone 3": "tbd",
+    "platinum milestone 4": "tbd",
+    "platinum to diamond": "diamond_tier_benefits",
+    "diamond milestone 1": "tbd"
+  },
+  "default_multipliers": {
+    "bronze": 1,
+    "silver": 1,
+    "gold": 1.1,
+    "platinum": 1.2,
+    "diamond": 1.3
+  },
+  "cases": {
+    "A_excel": {
+      "input": {
+        "frequency": "every_6_8_weeks",
+        "average_ticket": 80,
+        "multipliers": {
+          "bronze": 1,
+          "silver": 1,
+          "gold": 1.1,
+          "platinum": 1.2,
+          "diamond": 1.3
+        },
+        "rewards": {
+          "bronze milestone 1": "retail_product",
+          "bronze milestone 2": "diagnosis_cross_sell",
+          "bronze milestone 3": "booster_x2",
+          "bronze to silver": "silver_tier_benefits",
+          "silver milestone 1": "low_cost_treatment",
+          "silver milestone 2": "booster_x2",
+          "silver milestone 3": "surprise_reward",
+          "silver milestone 4": "low_cost_treatment",
+          "silver milestone 5": "low_cost_treatment",
+          "silver to gold": "gold_tier_benefits",
+          "gold milestone 1": "retail_product",
+          "gold milestone 2": "low_cost_treatment",
+          "gold milestone 3": "surprise_reward",
+          "gold milestone 4": "low_cost_treatment",
+          "gold milestone 5": "low_cost_treatment",
+          "gold milestone 6": "retail_product",
+          "gold to platinum": "platinum_tier_benefits",
+          "platinum milestone 1": "tbd",
+          "platinum milestone 2": "tbd",
+          "platinum milestone 3": "tbd",
+          "platinum milestone 4": "tbd",
+          "platinum to diamond": "diamond_tier_benefits",
+          "diamond milestone 1": "tbd"
+        }
+      },
+      "t_total": 37,
+      "program": [
+        {
+          "milestone": "bronze milestone 1",
+          "tier": "bronze",
+          "T": 1.25,
+          "reward": "retail_product",
+          "xp_threshold": 1000
+        },
+        {
+          "milestone": "bronze milestone 2",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "diagnosis_cross_sell",
+          "xp_threshold": 1800
+        },
+        {
+          "milestone": "bronze milestone 3",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "booster_x2",
+          "xp_threshold": 2600
+        },
+        {
+          "milestone": "bronze to silver",
+          "tier": "bronze",
+          "T": 2,
+          "reward": "silver_tier_benefits",
+          "xp_threshold": 4200
+        },
+        {
+          "milestone": "silver milestone 1",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 5600
+        },
+        {
+          "milestone": "silver milestone 2",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "booster_x2",
+          "xp_threshold": 7000
+        },
+        {
+          "milestone": "silver milestone 3",
+          "tier": "silver",
+          "T": 2.75,
+          "reward": "surprise_reward",
+          "xp_threshold": 9200
+        },
+        {
+          "milestone": "silver milestone 4",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 10600
+        },
+        {
+          "milestone": "silver to gold",
+          "tier": "silver",
+          "T": 1,
+          "reward": "gold_tier_benefits",
+          "xp_threshold": 11400
+        },
+        {
+          "milestone": "gold milestone 1",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "retail_product",
+          "xp_threshold": 13600
+        },
+        {
+          "milestone": "gold milestone 2",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 15800
+        },
+        {
+          "milestone": "gold milestone 3",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "surprise_reward",
+          "xp_threshold": 18000
+        },
+        {
+          "milestone": "gold milestone 4",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 20200
+        },
+        {
+          "milestone": "gold to platinum",
+          "tier": "gold",
+          "T": 1,
+          "reward": "platinum_tier_benefits",
+          "xp_threshold": 21080
+        },
+        {
+          "milestone": "platinum milestone 1",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 24440
+        },
+        {
+          "milestone": "platinum milestone 2",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 27800
+        },
+        {
+          "milestone": "platinum milestone 3",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 31160
+        },
+        {
+          "milestone": "platinum to diamond",
+          "tier": "platinum",
+          "T": 1,
+          "reward": "diamond_tier_benefits",
+          "xp_threshold": 32120
+        }
+      ],
+      "diamond": {
+        "T": 4.5,
+        "base_xp": 32120.0,
+        "xp_per_cycle": 4680.0,
+        "reward": "tbd",
+        "cycle1": 36800,
+        "cycle2": 41480,
+        "cycle5": 55520
+      }
+    },
+    "B_monthly": {
+      "input": {
+        "frequency": "monthly",
+        "average_ticket": 65,
+        "multipliers": {
+          "bronze": 1,
+          "silver": 1,
+          "gold": 1.1,
+          "platinum": 1.2,
+          "diamond": 1.3
+        },
+        "rewards": {
+          "bronze milestone 1": "retail_product",
+          "bronze milestone 2": "diagnosis_cross_sell",
+          "bronze milestone 3": "booster_x2",
+          "bronze to silver": "silver_tier_benefits",
+          "silver milestone 1": "low_cost_treatment",
+          "silver milestone 2": "booster_x2",
+          "silver milestone 3": "surprise_reward",
+          "silver milestone 4": "low_cost_treatment",
+          "silver milestone 5": "low_cost_treatment",
+          "silver to gold": "gold_tier_benefits",
+          "gold milestone 1": "retail_product",
+          "gold milestone 2": "low_cost_treatment",
+          "gold milestone 3": "surprise_reward",
+          "gold milestone 4": "low_cost_treatment",
+          "gold milestone 5": "low_cost_treatment",
+          "gold milestone 6": "retail_product",
+          "gold to platinum": "platinum_tier_benefits",
+          "platinum milestone 1": "tbd",
+          "platinum milestone 2": "tbd",
+          "platinum milestone 3": "tbd",
+          "platinum milestone 4": "tbd",
+          "platinum to diamond": "diamond_tier_benefits",
+          "diamond milestone 1": "tbd"
+        }
+      },
+      "t_total": 61,
+      "program": [
+        {
+          "milestone": "bronze milestone 1",
+          "tier": "bronze",
+          "T": 1.25,
+          "reward": "retail_product",
+          "xp_threshold": 810
+        },
+        {
+          "milestone": "bronze milestone 2",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "diagnosis_cross_sell",
+          "xp_threshold": 1460
+        },
+        {
+          "milestone": "bronze milestone 3",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "booster_x2",
+          "xp_threshold": 2110
+        },
+        {
+          "milestone": "bronze to silver",
+          "tier": "bronze",
+          "T": 2,
+          "reward": "silver_tier_benefits",
+          "xp_threshold": 3410
+        },
+        {
+          "milestone": "silver milestone 1",
+          "tier": "silver",
+          "T": 2.3125,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 4920
+        },
+        {
+          "milestone": "silver milestone 2",
+          "tier": "silver",
+          "T": 2.3125,
+          "reward": "booster_x2",
+          "xp_threshold": 6420
+        },
+        {
+          "milestone": "silver milestone 3",
+          "tier": "silver",
+          "T": 3.3125,
+          "reward": "surprise_reward",
+          "xp_threshold": 8570
+        },
+        {
+          "milestone": "silver milestone 4",
+          "tier": "silver",
+          "T": 2.3125,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 10080
+        },
+        {
+          "milestone": "silver milestone 5",
+          "tier": "silver",
+          "T": 2.3125,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 11580
+        },
+        {
+          "milestone": "silver to gold",
+          "tier": "silver",
+          "T": 1,
+          "reward": "gold_tier_benefits",
+          "xp_threshold": 12230
+        },
+        {
+          "milestone": "gold milestone 1",
+          "tier": "gold",
+          "T": 3.5,
+          "reward": "retail_product",
+          "xp_threshold": 14730
+        },
+        {
+          "milestone": "gold milestone 2",
+          "tier": "gold",
+          "T": 3.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 17230
+        },
+        {
+          "milestone": "gold milestone 3",
+          "tier": "gold",
+          "T": 3.5,
+          "reward": "surprise_reward",
+          "xp_threshold": 19740
+        },
+        {
+          "milestone": "gold milestone 4",
+          "tier": "gold",
+          "T": 3.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 22240
+        },
+        {
+          "milestone": "gold milestone 5",
+          "tier": "gold",
+          "T": 3.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 24740
+        },
+        {
+          "milestone": "gold to platinum",
+          "tier": "gold",
+          "T": 1,
+          "reward": "platinum_tier_benefits",
+          "xp_threshold": 25460
+        },
+        {
+          "milestone": "platinum milestone 1",
+          "tier": "platinum",
+          "T": 5.5,
+          "reward": "tbd",
+          "xp_threshold": 29750
+        },
+        {
+          "milestone": "platinum milestone 2",
+          "tier": "platinum",
+          "T": 5.5,
+          "reward": "tbd",
+          "xp_threshold": 34040
+        },
+        {
+          "milestone": "platinum milestone 3",
+          "tier": "platinum",
+          "T": 5.5,
+          "reward": "tbd",
+          "xp_threshold": 38330
+        },
+        {
+          "milestone": "platinum milestone 4",
+          "tier": "platinum",
+          "T": 5.5,
+          "reward": "tbd",
+          "xp_threshold": 42620
+        },
+        {
+          "milestone": "platinum to diamond",
+          "tier": "platinum",
+          "T": 1,
+          "reward": "diamond_tier_benefits",
+          "xp_threshold": 43400
+        }
+      ],
+      "diamond": {
+        "T": 7.5,
+        "base_xp": 43395.625,
+        "xp_per_cycle": 6337.5,
+        "reward": "tbd",
+        "cycle1": 49730,
+        "cycle2": 56070,
+        "cycle5": 75080
+      }
+    },
+    "C_every_3_weeks": {
+      "input": {
+        "frequency": "every_3_weeks",
+        "average_ticket": 120,
+        "multipliers": {
+          "bronze": 1,
+          "silver": 1.05,
+          "gold": 1.15,
+          "platinum": 1.25,
+          "diamond": 1.4
+        },
+        "rewards": {
+          "bronze milestone 1": "retail_product",
+          "bronze milestone 2": "diagnosis_cross_sell",
+          "bronze milestone 3": "booster_x2",
+          "bronze to silver": "silver_tier_benefits",
+          "silver milestone 1": "low_cost_treatment",
+          "silver milestone 2": "booster_x2",
+          "silver milestone 3": "surprise_reward",
+          "silver milestone 4": "low_cost_treatment",
+          "silver milestone 5": "low_cost_treatment",
+          "silver to gold": "gold_tier_benefits",
+          "gold milestone 1": "retail_product",
+          "gold milestone 2": "low_cost_treatment",
+          "gold milestone 3": "surprise_reward",
+          "gold milestone 4": "low_cost_treatment",
+          "gold milestone 5": "low_cost_treatment",
+          "gold milestone 6": "retail_product",
+          "gold to platinum": "platinum_tier_benefits",
+          "platinum milestone 1": "tbd",
+          "platinum milestone 2": "tbd",
+          "platinum milestone 3": "tbd",
+          "platinum milestone 4": "tbd",
+          "platinum to diamond": "diamond_tier_benefits",
+          "diamond milestone 1": "tbd"
+        }
+      },
+      "t_total": 87,
+      "program": [
+        {
+          "milestone": "bronze milestone 1",
+          "tier": "bronze",
+          "T": 1.25,
+          "reward": "retail_product",
+          "xp_threshold": 1500
+        },
+        {
+          "milestone": "bronze milestone 2",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "diagnosis_cross_sell",
+          "xp_threshold": 2700
+        },
+        {
+          "milestone": "bronze milestone 3",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "booster_x2",
+          "xp_threshold": 3900
+        },
+        {
+          "milestone": "bronze to silver",
+          "tier": "bronze",
+          "T": 2,
+          "reward": "silver_tier_benefits",
+          "xp_threshold": 6300
+        },
+        {
+          "milestone": "silver milestone 1",
+          "tier": "silver",
+          "T": 2.875,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 9920
+        },
+        {
+          "milestone": "silver milestone 2",
+          "tier": "silver",
+          "T": 2.875,
+          "reward": "booster_x2",
+          "xp_threshold": 13550
+        },
+        {
+          "milestone": "silver milestone 3",
+          "tier": "silver",
+          "T": 3.875,
+          "reward": "surprise_reward",
+          "xp_threshold": 18430
+        },
+        {
+          "milestone": "silver milestone 4",
+          "tier": "silver",
+          "T": 2.875,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 22050
+        },
+        {
+          "milestone": "silver milestone 5",
+          "tier": "silver",
+          "T": 2.875,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 25670
+        },
+        {
+          "milestone": "silver to gold",
+          "tier": "silver",
+          "T": 1,
+          "reward": "gold_tier_benefits",
+          "xp_threshold": 26930
+        },
+        {
+          "milestone": "gold milestone 1",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "retail_product",
+          "xp_threshold": 33140
+        },
+        {
+          "milestone": "gold milestone 2",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 39350
+        },
+        {
+          "milestone": "gold milestone 3",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "surprise_reward",
+          "xp_threshold": 45560
+        },
+        {
+          "milestone": "gold milestone 4",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 51770
+        },
+        {
+          "milestone": "gold milestone 5",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 57980
+        },
+        {
+          "milestone": "gold milestone 6",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "retail_product",
+          "xp_threshold": 64190
+        },
+        {
+          "milestone": "gold to platinum",
+          "tier": "gold",
+          "T": 1,
+          "reward": "platinum_tier_benefits",
+          "xp_threshold": 65570
+        },
+        {
+          "milestone": "platinum milestone 1",
+          "tier": "platinum",
+          "T": 7.5,
+          "reward": "tbd",
+          "xp_threshold": 76820
+        },
+        {
+          "milestone": "platinum milestone 2",
+          "tier": "platinum",
+          "T": 7.5,
+          "reward": "tbd",
+          "xp_threshold": 88070
+        },
+        {
+          "milestone": "platinum milestone 3",
+          "tier": "platinum",
+          "T": 7.5,
+          "reward": "tbd",
+          "xp_threshold": 99320
+        },
+        {
+          "milestone": "platinum milestone 4",
+          "tier": "platinum",
+          "T": 7.5,
+          "reward": "tbd",
+          "xp_threshold": 110570
+        },
+        {
+          "milestone": "platinum to diamond",
+          "tier": "platinum",
+          "T": 1,
+          "reward": "diamond_tier_benefits",
+          "xp_threshold": 112070
+        }
+      ],
+      "diamond": {
+        "T": 10.5,
+        "base_xp": 112072.5,
+        "xp_per_cycle": 17640.0,
+        "reward": "tbd",
+        "cycle1": 129710,
+        "cycle2": 147350,
+        "cycle5": 200270
+      }
+    },
+    "D_booster_moved": {
+      "input": {
+        "frequency": "every_6_8_weeks",
+        "average_ticket": 80,
+        "multipliers": {
+          "bronze": 1,
+          "silver": 1,
+          "gold": 1.1,
+          "platinum": 1.2,
+          "diamond": 1.3
+        },
+        "rewards": {
+          "bronze milestone 1": "retail_product",
+          "bronze milestone 2": "diagnosis_cross_sell",
+          "bronze milestone 3": "low_cost_treatment",
+          "bronze to silver": "silver_tier_benefits",
+          "silver milestone 1": "low_cost_treatment",
+          "silver milestone 2": "booster_x2",
+          "silver milestone 3": "surprise_reward",
+          "silver milestone 4": "low_cost_treatment",
+          "silver milestone 5": "low_cost_treatment",
+          "silver to gold": "gold_tier_benefits",
+          "gold milestone 1": "retail_product",
+          "gold milestone 2": "booster_x2",
+          "gold milestone 3": "surprise_reward",
+          "gold milestone 4": "low_cost_treatment",
+          "gold milestone 5": "low_cost_treatment",
+          "gold milestone 6": "retail_product",
+          "gold to platinum": "platinum_tier_benefits",
+          "platinum milestone 1": "tbd",
+          "platinum milestone 2": "tbd",
+          "platinum milestone 3": "tbd",
+          "platinum milestone 4": "tbd",
+          "platinum to diamond": "diamond_tier_benefits",
+          "diamond milestone 1": "tbd"
+        }
+      },
+      "t_total": 37,
+      "program": [
+        {
+          "milestone": "bronze milestone 1",
+          "tier": "bronze",
+          "T": 1.25,
+          "reward": "retail_product",
+          "xp_threshold": 1000
+        },
+        {
+          "milestone": "bronze milestone 2",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "diagnosis_cross_sell",
+          "xp_threshold": 1800
+        },
+        {
+          "milestone": "bronze milestone 3",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 2600
+        },
+        {
+          "milestone": "bronze to silver",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "silver_tier_benefits",
+          "xp_threshold": 3400
+        },
+        {
+          "milestone": "silver milestone 1",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 4800
+        },
+        {
+          "milestone": "silver milestone 2",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "booster_x2",
+          "xp_threshold": 6200
+        },
+        {
+          "milestone": "silver milestone 3",
+          "tier": "silver",
+          "T": 2.75,
+          "reward": "surprise_reward",
+          "xp_threshold": 8400
+        },
+        {
+          "milestone": "silver milestone 4",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 9800
+        },
+        {
+          "milestone": "silver to gold",
+          "tier": "silver",
+          "T": 1,
+          "reward": "gold_tier_benefits",
+          "xp_threshold": 10600
+        },
+        {
+          "milestone": "gold milestone 1",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "retail_product",
+          "xp_threshold": 12800
+        },
+        {
+          "milestone": "gold milestone 2",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "booster_x2",
+          "xp_threshold": 15000
+        },
+        {
+          "milestone": "gold milestone 3",
+          "tier": "gold",
+          "T": 3.5,
+          "reward": "surprise_reward",
+          "xp_threshold": 18080
+        },
+        {
+          "milestone": "gold milestone 4",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 20280
+        },
+        {
+          "milestone": "gold to platinum",
+          "tier": "gold",
+          "T": 1,
+          "reward": "platinum_tier_benefits",
+          "xp_threshold": 21160
+        },
+        {
+          "milestone": "platinum milestone 1",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 24520
+        },
+        {
+          "milestone": "platinum milestone 2",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 27880
+        },
+        {
+          "milestone": "platinum milestone 3",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 31240
+        },
+        {
+          "milestone": "platinum to diamond",
+          "tier": "platinum",
+          "T": 1,
+          "reward": "diamond_tier_benefits",
+          "xp_threshold": 32200
+        }
+      ],
+      "diamond": {
+        "T": 4.5,
+        "base_xp": 32200.0,
+        "xp_per_cycle": 4680.0,
+        "reward": "tbd",
+        "cycle1": 36880,
+        "cycle2": 41560,
+        "cycle5": 55600
+      }
+    }
+  },
+  "every_frequency_at_100_eur": {
+    "weekly": {
+      "input": {
+        "frequency": "weekly",
+        "average_ticket": 100,
+        "multipliers": {
+          "bronze": 1,
+          "silver": 1,
+          "gold": 1.1,
+          "platinum": 1.2,
+          "diamond": 1.3
+        },
+        "rewards": {
+          "bronze milestone 1": "retail_product",
+          "bronze milestone 2": "diagnosis_cross_sell",
+          "bronze milestone 3": "booster_x2",
+          "bronze to silver": "silver_tier_benefits",
+          "silver milestone 1": "low_cost_treatment",
+          "silver milestone 2": "booster_x2",
+          "silver milestone 3": "surprise_reward",
+          "silver milestone 4": "low_cost_treatment",
+          "silver milestone 5": "low_cost_treatment",
+          "silver to gold": "gold_tier_benefits",
+          "gold milestone 1": "retail_product",
+          "gold milestone 2": "low_cost_treatment",
+          "gold milestone 3": "surprise_reward",
+          "gold milestone 4": "low_cost_treatment",
+          "gold milestone 5": "low_cost_treatment",
+          "gold milestone 6": "retail_product",
+          "gold to platinum": "platinum_tier_benefits",
+          "platinum milestone 1": "tbd",
+          "platinum milestone 2": "tbd",
+          "platinum milestone 3": "tbd",
+          "platinum milestone 4": "tbd",
+          "platinum to diamond": "diamond_tier_benefits",
+          "diamond milestone 1": "tbd"
+        }
+      },
+      "t_total": 240,
+      "program": [
+        {
+          "milestone": "bronze milestone 1",
+          "tier": "bronze",
+          "T": 1.25,
+          "reward": "retail_product",
+          "xp_threshold": 1250
+        },
+        {
+          "milestone": "bronze milestone 2",
+          "tier": "bronze",
+          "T": 2,
+          "reward": "diagnosis_cross_sell",
+          "xp_threshold": 3250
+        },
+        {
+          "milestone": "bronze milestone 3",
+          "tier": "bronze",
+          "T": 2,
+          "reward": "booster_x2",
+          "xp_threshold": 5250
+        },
+        {
+          "milestone": "bronze to silver",
+          "tier": "bronze",
+          "T": 2,
+          "reward": "silver_tier_benefits",
+          "xp_threshold": 7250
+        },
+        {
+          "milestone": "silver milestone 1",
+          "tier": "silver",
+          "T": 4,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 11250
+        },
+        {
+          "milestone": "silver milestone 2",
+          "tier": "silver",
+          "T": 4,
+          "reward": "booster_x2",
+          "xp_threshold": 15250
+        },
+        {
+          "milestone": "silver milestone 3",
+          "tier": "silver",
+          "T": 5,
+          "reward": "surprise_reward",
+          "xp_threshold": 20250
+        },
+        {
+          "milestone": "silver milestone 4",
+          "tier": "silver",
+          "T": 4,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 24250
+        },
+        {
+          "milestone": "silver milestone 5",
+          "tier": "silver",
+          "T": 4,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 28250
+        },
+        {
+          "milestone": "silver to gold",
+          "tier": "silver",
+          "T": 1,
+          "reward": "gold_tier_benefits",
+          "xp_threshold": 29250
+        },
+        {
+          "milestone": "gold milestone 1",
+          "tier": "gold",
+          "T": 6.5,
+          "reward": "retail_product",
+          "xp_threshold": 36400
+        },
+        {
+          "milestone": "gold milestone 2",
+          "tier": "gold",
+          "T": 6.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 43550
+        },
+        {
+          "milestone": "gold milestone 3",
+          "tier": "gold",
+          "T": 6.5,
+          "reward": "surprise_reward",
+          "xp_threshold": 50700
+        },
+        {
+          "milestone": "gold milestone 4",
+          "tier": "gold",
+          "T": 6.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 57850
+        },
+        {
+          "milestone": "gold milestone 5",
+          "tier": "gold",
+          "T": 6.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 65000
+        },
+        {
+          "milestone": "gold milestone 6",
+          "tier": "gold",
+          "T": 6.5,
+          "reward": "retail_product",
+          "xp_threshold": 72150
+        },
+        {
+          "milestone": "gold to platinum",
+          "tier": "gold",
+          "T": 1,
+          "reward": "platinum_tier_benefits",
+          "xp_threshold": 73250
+        },
+        {
+          "milestone": "platinum milestone 1",
+          "tier": "platinum",
+          "T": 11.5,
+          "reward": "tbd",
+          "xp_threshold": 87050
+        },
+        {
+          "milestone": "platinum milestone 2",
+          "tier": "platinum",
+          "T": 11.5,
+          "reward": "tbd",
+          "xp_threshold": 100850
+        },
+        {
+          "milestone": "platinum milestone 3",
+          "tier": "platinum",
+          "T": 11.5,
+          "reward": "tbd",
+          "xp_threshold": 114650
+        },
+        {
+          "milestone": "platinum milestone 4",
+          "tier": "platinum",
+          "T": 11.5,
+          "reward": "tbd",
+          "xp_threshold": 128450
+        },
+        {
+          "milestone": "platinum to diamond",
+          "tier": "platinum",
+          "T": 1,
+          "reward": "diamond_tier_benefits",
+          "xp_threshold": 129650
+        }
+      ],
+      "diamond": {
+        "T": 16.5,
+        "base_xp": 129650.0,
+        "xp_per_cycle": 21450.0,
+        "reward": "tbd",
+        "cycle1": 151100,
+        "cycle2": 172550,
+        "cycle5": 236900
+      }
+    },
+    "every_3_weeks": {
+      "input": {
+        "frequency": "every_3_weeks",
+        "average_ticket": 100,
+        "multipliers": {
+          "bronze": 1,
+          "silver": 1,
+          "gold": 1.1,
+          "platinum": 1.2,
+          "diamond": 1.3
+        },
+        "rewards": {
+          "bronze milestone 1": "retail_product",
+          "bronze milestone 2": "diagnosis_cross_sell",
+          "bronze milestone 3": "booster_x2",
+          "bronze to silver": "silver_tier_benefits",
+          "silver milestone 1": "low_cost_treatment",
+          "silver milestone 2": "booster_x2",
+          "silver milestone 3": "surprise_reward",
+          "silver milestone 4": "low_cost_treatment",
+          "silver milestone 5": "low_cost_treatment",
+          "silver to gold": "gold_tier_benefits",
+          "gold milestone 1": "retail_product",
+          "gold milestone 2": "low_cost_treatment",
+          "gold milestone 3": "surprise_reward",
+          "gold milestone 4": "low_cost_treatment",
+          "gold milestone 5": "low_cost_treatment",
+          "gold milestone 6": "retail_product",
+          "gold to platinum": "platinum_tier_benefits",
+          "platinum milestone 1": "tbd",
+          "platinum milestone 2": "tbd",
+          "platinum milestone 3": "tbd",
+          "platinum milestone 4": "tbd",
+          "platinum to diamond": "diamond_tier_benefits",
+          "diamond milestone 1": "tbd"
+        }
+      },
+      "t_total": 87,
+      "program": [
+        {
+          "milestone": "bronze milestone 1",
+          "tier": "bronze",
+          "T": 1.25,
+          "reward": "retail_product",
+          "xp_threshold": 1250
+        },
+        {
+          "milestone": "bronze milestone 2",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "diagnosis_cross_sell",
+          "xp_threshold": 2250
+        },
+        {
+          "milestone": "bronze milestone 3",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "booster_x2",
+          "xp_threshold": 3250
+        },
+        {
+          "milestone": "bronze to silver",
+          "tier": "bronze",
+          "T": 2,
+          "reward": "silver_tier_benefits",
+          "xp_threshold": 5250
+        },
+        {
+          "milestone": "silver milestone 1",
+          "tier": "silver",
+          "T": 2.875,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 8130
+        },
+        {
+          "milestone": "silver milestone 2",
+          "tier": "silver",
+          "T": 2.875,
+          "reward": "booster_x2",
+          "xp_threshold": 11000
+        },
+        {
+          "milestone": "silver milestone 3",
+          "tier": "silver",
+          "T": 3.875,
+          "reward": "surprise_reward",
+          "xp_threshold": 14880
+        },
+        {
+          "milestone": "silver milestone 4",
+          "tier": "silver",
+          "T": 2.875,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 17750
+        },
+        {
+          "milestone": "silver milestone 5",
+          "tier": "silver",
+          "T": 2.875,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 20630
+        },
+        {
+          "milestone": "silver to gold",
+          "tier": "silver",
+          "T": 1,
+          "reward": "gold_tier_benefits",
+          "xp_threshold": 21630
+        },
+        {
+          "milestone": "gold milestone 1",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "retail_product",
+          "xp_threshold": 26580
+        },
+        {
+          "milestone": "gold milestone 2",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 31530
+        },
+        {
+          "milestone": "gold milestone 3",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "surprise_reward",
+          "xp_threshold": 36480
+        },
+        {
+          "milestone": "gold milestone 4",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 41430
+        },
+        {
+          "milestone": "gold milestone 5",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 46380
+        },
+        {
+          "milestone": "gold milestone 6",
+          "tier": "gold",
+          "T": 4.5,
+          "reward": "retail_product",
+          "xp_threshold": 51330
+        },
+        {
+          "milestone": "gold to platinum",
+          "tier": "gold",
+          "T": 1,
+          "reward": "platinum_tier_benefits",
+          "xp_threshold": 52430
+        },
+        {
+          "milestone": "platinum milestone 1",
+          "tier": "platinum",
+          "T": 7.5,
+          "reward": "tbd",
+          "xp_threshold": 61430
+        },
+        {
+          "milestone": "platinum milestone 2",
+          "tier": "platinum",
+          "T": 7.5,
+          "reward": "tbd",
+          "xp_threshold": 70430
+        },
+        {
+          "milestone": "platinum milestone 3",
+          "tier": "platinum",
+          "T": 7.5,
+          "reward": "tbd",
+          "xp_threshold": 79430
+        },
+        {
+          "milestone": "platinum milestone 4",
+          "tier": "platinum",
+          "T": 7.5,
+          "reward": "tbd",
+          "xp_threshold": 88430
+        },
+        {
+          "milestone": "platinum to diamond",
+          "tier": "platinum",
+          "T": 1,
+          "reward": "diamond_tier_benefits",
+          "xp_threshold": 89630
+        }
+      ],
+      "diamond": {
+        "T": 10.5,
+        "base_xp": 89625.0,
+        "xp_per_cycle": 13650.0,
+        "reward": "tbd",
+        "cycle1": 103280,
+        "cycle2": 116930,
+        "cycle5": 157880
+      }
+    },
+    "monthly": {
+      "input": {
+        "frequency": "monthly",
+        "average_ticket": 100,
+        "multipliers": {
+          "bronze": 1,
+          "silver": 1,
+          "gold": 1.1,
+          "platinum": 1.2,
+          "diamond": 1.3
+        },
+        "rewards": {
+          "bronze milestone 1": "retail_product",
+          "bronze milestone 2": "diagnosis_cross_sell",
+          "bronze milestone 3": "booster_x2",
+          "bronze to silver": "silver_tier_benefits",
+          "silver milestone 1": "low_cost_treatment",
+          "silver milestone 2": "booster_x2",
+          "silver milestone 3": "surprise_reward",
+          "silver milestone 4": "low_cost_treatment",
+          "silver milestone 5": "low_cost_treatment",
+          "silver to gold": "gold_tier_benefits",
+          "gold milestone 1": "retail_product",
+          "gold milestone 2": "low_cost_treatment",
+          "gold milestone 3": "surprise_reward",
+          "gold milestone 4": "low_cost_treatment",
+          "gold milestone 5": "low_cost_treatment",
+          "gold milestone 6": "retail_product",
+          "gold to platinum": "platinum_tier_benefits",
+          "platinum milestone 1": "tbd",
+          "platinum milestone 2": "tbd",
+          "platinum milestone 3": "tbd",
+          "platinum milestone 4": "tbd",
+          "platinum to diamond": "diamond_tier_benefits",
+          "diamond milestone 1": "tbd"
+        }
+      },
+      "t_total": 61,
+      "program": [
+        {
+          "milestone": "bronze milestone 1",
+          "tier": "bronze",
+          "T": 1.25,
+          "reward": "retail_product",
+          "xp_threshold": 1250
+        },
+        {
+          "milestone": "bronze milestone 2",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "diagnosis_cross_sell",
+          "xp_threshold": 2250
+        },
+        {
+          "milestone": "bronze milestone 3",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "booster_x2",
+          "xp_threshold": 3250
+        },
+        {
+          "milestone": "bronze to silver",
+          "tier": "bronze",
+          "T": 2,
+          "reward": "silver_tier_benefits",
+          "xp_threshold": 5250
+        },
+        {
+          "milestone": "silver milestone 1",
+          "tier": "silver",
+          "T": 2.3125,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 7560
+        },
+        {
+          "milestone": "silver milestone 2",
+          "tier": "silver",
+          "T": 2.3125,
+          "reward": "booster_x2",
+          "xp_threshold": 9880
+        },
+        {
+          "milestone": "silver milestone 3",
+          "tier": "silver",
+          "T": 3.3125,
+          "reward": "surprise_reward",
+          "xp_threshold": 13190
+        },
+        {
+          "milestone": "silver milestone 4",
+          "tier": "silver",
+          "T": 2.3125,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 15500
+        },
+        {
+          "milestone": "silver milestone 5",
+          "tier": "silver",
+          "T": 2.3125,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 17810
+        },
+        {
+          "milestone": "silver to gold",
+          "tier": "silver",
+          "T": 1,
+          "reward": "gold_tier_benefits",
+          "xp_threshold": 18810
+        },
+        {
+          "milestone": "gold milestone 1",
+          "tier": "gold",
+          "T": 3.5,
+          "reward": "retail_product",
+          "xp_threshold": 22660
+        },
+        {
+          "milestone": "gold milestone 2",
+          "tier": "gold",
+          "T": 3.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 26510
+        },
+        {
+          "milestone": "gold milestone 3",
+          "tier": "gold",
+          "T": 3.5,
+          "reward": "surprise_reward",
+          "xp_threshold": 30360
+        },
+        {
+          "milestone": "gold milestone 4",
+          "tier": "gold",
+          "T": 3.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 34210
+        },
+        {
+          "milestone": "gold milestone 5",
+          "tier": "gold",
+          "T": 3.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 38060
+        },
+        {
+          "milestone": "gold to platinum",
+          "tier": "gold",
+          "T": 1,
+          "reward": "platinum_tier_benefits",
+          "xp_threshold": 39160
+        },
+        {
+          "milestone": "platinum milestone 1",
+          "tier": "platinum",
+          "T": 5.5,
+          "reward": "tbd",
+          "xp_threshold": 45760
+        },
+        {
+          "milestone": "platinum milestone 2",
+          "tier": "platinum",
+          "T": 5.5,
+          "reward": "tbd",
+          "xp_threshold": 52360
+        },
+        {
+          "milestone": "platinum milestone 3",
+          "tier": "platinum",
+          "T": 5.5,
+          "reward": "tbd",
+          "xp_threshold": 58960
+        },
+        {
+          "milestone": "platinum milestone 4",
+          "tier": "platinum",
+          "T": 5.5,
+          "reward": "tbd",
+          "xp_threshold": 65560
+        },
+        {
+          "milestone": "platinum to diamond",
+          "tier": "platinum",
+          "T": 1,
+          "reward": "diamond_tier_benefits",
+          "xp_threshold": 66760
+        }
+      ],
+      "diamond": {
+        "T": 7.5,
+        "base_xp": 66762.5,
+        "xp_per_cycle": 9750.0,
+        "reward": "tbd",
+        "cycle1": 76510,
+        "cycle2": 86260,
+        "cycle5": 115510
+      }
+    },
+    "every_6_8_weeks": {
+      "input": {
+        "frequency": "every_6_8_weeks",
+        "average_ticket": 100,
+        "multipliers": {
+          "bronze": 1,
+          "silver": 1,
+          "gold": 1.1,
+          "platinum": 1.2,
+          "diamond": 1.3
+        },
+        "rewards": {
+          "bronze milestone 1": "retail_product",
+          "bronze milestone 2": "diagnosis_cross_sell",
+          "bronze milestone 3": "booster_x2",
+          "bronze to silver": "silver_tier_benefits",
+          "silver milestone 1": "low_cost_treatment",
+          "silver milestone 2": "booster_x2",
+          "silver milestone 3": "surprise_reward",
+          "silver milestone 4": "low_cost_treatment",
+          "silver milestone 5": "low_cost_treatment",
+          "silver to gold": "gold_tier_benefits",
+          "gold milestone 1": "retail_product",
+          "gold milestone 2": "low_cost_treatment",
+          "gold milestone 3": "surprise_reward",
+          "gold milestone 4": "low_cost_treatment",
+          "gold milestone 5": "low_cost_treatment",
+          "gold milestone 6": "retail_product",
+          "gold to platinum": "platinum_tier_benefits",
+          "platinum milestone 1": "tbd",
+          "platinum milestone 2": "tbd",
+          "platinum milestone 3": "tbd",
+          "platinum milestone 4": "tbd",
+          "platinum to diamond": "diamond_tier_benefits",
+          "diamond milestone 1": "tbd"
+        }
+      },
+      "t_total": 37,
+      "program": [
+        {
+          "milestone": "bronze milestone 1",
+          "tier": "bronze",
+          "T": 1.25,
+          "reward": "retail_product",
+          "xp_threshold": 1250
+        },
+        {
+          "milestone": "bronze milestone 2",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "diagnosis_cross_sell",
+          "xp_threshold": 2250
+        },
+        {
+          "milestone": "bronze milestone 3",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "booster_x2",
+          "xp_threshold": 3250
+        },
+        {
+          "milestone": "bronze to silver",
+          "tier": "bronze",
+          "T": 2,
+          "reward": "silver_tier_benefits",
+          "xp_threshold": 5250
+        },
+        {
+          "milestone": "silver milestone 1",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 7000
+        },
+        {
+          "milestone": "silver milestone 2",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "booster_x2",
+          "xp_threshold": 8750
+        },
+        {
+          "milestone": "silver milestone 3",
+          "tier": "silver",
+          "T": 2.75,
+          "reward": "surprise_reward",
+          "xp_threshold": 11500
+        },
+        {
+          "milestone": "silver milestone 4",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 13250
+        },
+        {
+          "milestone": "silver to gold",
+          "tier": "silver",
+          "T": 1,
+          "reward": "gold_tier_benefits",
+          "xp_threshold": 14250
+        },
+        {
+          "milestone": "gold milestone 1",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "retail_product",
+          "xp_threshold": 17000
+        },
+        {
+          "milestone": "gold milestone 2",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 19750
+        },
+        {
+          "milestone": "gold milestone 3",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "surprise_reward",
+          "xp_threshold": 22500
+        },
+        {
+          "milestone": "gold milestone 4",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 25250
+        },
+        {
+          "milestone": "gold to platinum",
+          "tier": "gold",
+          "T": 1,
+          "reward": "platinum_tier_benefits",
+          "xp_threshold": 26350
+        },
+        {
+          "milestone": "platinum milestone 1",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 30550
+        },
+        {
+          "milestone": "platinum milestone 2",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 34750
+        },
+        {
+          "milestone": "platinum milestone 3",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 38950
+        },
+        {
+          "milestone": "platinum to diamond",
+          "tier": "platinum",
+          "T": 1,
+          "reward": "diamond_tier_benefits",
+          "xp_threshold": 40150
+        }
+      ],
+      "diamond": {
+        "T": 4.5,
+        "base_xp": 40150.0,
+        "xp_per_cycle": 5850.0,
+        "reward": "tbd",
+        "cycle1": 46000,
+        "cycle2": 51850,
+        "cycle5": 69400
+      }
+    },
+    "every_2_3_months": {
+      "input": {
+        "frequency": "every_2_3_months",
+        "average_ticket": 100,
+        "multipliers": {
+          "bronze": 1,
+          "silver": 1,
+          "gold": 1.1,
+          "platinum": 1.2,
+          "diamond": 1.3
+        },
+        "rewards": {
+          "bronze milestone 1": "retail_product",
+          "bronze milestone 2": "diagnosis_cross_sell",
+          "bronze milestone 3": "booster_x2",
+          "bronze to silver": "silver_tier_benefits",
+          "silver milestone 1": "low_cost_treatment",
+          "silver milestone 2": "booster_x2",
+          "silver milestone 3": "surprise_reward",
+          "silver milestone 4": "low_cost_treatment",
+          "silver milestone 5": "low_cost_treatment",
+          "silver to gold": "gold_tier_benefits",
+          "gold milestone 1": "retail_product",
+          "gold milestone 2": "low_cost_treatment",
+          "gold milestone 3": "surprise_reward",
+          "gold milestone 4": "low_cost_treatment",
+          "gold milestone 5": "low_cost_treatment",
+          "gold milestone 6": "retail_product",
+          "gold to platinum": "platinum_tier_benefits",
+          "platinum milestone 1": "tbd",
+          "platinum milestone 2": "tbd",
+          "platinum milestone 3": "tbd",
+          "platinum milestone 4": "tbd",
+          "platinum to diamond": "diamond_tier_benefits",
+          "diamond milestone 1": "tbd"
+        }
+      },
+      "t_total": 26,
+      "program": [
+        {
+          "milestone": "bronze milestone 1",
+          "tier": "bronze",
+          "T": 1.25,
+          "reward": "retail_product",
+          "xp_threshold": 1250
+        },
+        {
+          "milestone": "bronze milestone 2",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "diagnosis_cross_sell",
+          "xp_threshold": 2250
+        },
+        {
+          "milestone": "bronze to silver",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "silver_tier_benefits",
+          "xp_threshold": 3250
+        },
+        {
+          "milestone": "silver milestone 1",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 5000
+        },
+        {
+          "milestone": "silver milestone 2",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "booster_x2",
+          "xp_threshold": 6750
+        },
+        {
+          "milestone": "silver milestone 3",
+          "tier": "silver",
+          "T": 2.75,
+          "reward": "surprise_reward",
+          "xp_threshold": 9500
+        },
+        {
+          "milestone": "silver to gold",
+          "tier": "silver",
+          "T": 1,
+          "reward": "gold_tier_benefits",
+          "xp_threshold": 10500
+        },
+        {
+          "milestone": "gold milestone 1",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "retail_product",
+          "xp_threshold": 13250
+        },
+        {
+          "milestone": "gold milestone 2",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 16000
+        },
+        {
+          "milestone": "gold milestone 3",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "surprise_reward",
+          "xp_threshold": 18750
+        },
+        {
+          "milestone": "gold to platinum",
+          "tier": "gold",
+          "T": 1,
+          "reward": "platinum_tier_benefits",
+          "xp_threshold": 19850
+        },
+        {
+          "milestone": "platinum milestone 1",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 24050
+        },
+        {
+          "milestone": "platinum milestone 2",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 28250
+        },
+        {
+          "milestone": "platinum to diamond",
+          "tier": "platinum",
+          "T": 1,
+          "reward": "diamond_tier_benefits",
+          "xp_threshold": 29450
+        }
+      ],
+      "diamond": {
+        "T": 4.5,
+        "base_xp": 29450.0,
+        "xp_per_cycle": 5850.0,
+        "reward": "tbd",
+        "cycle1": 35300,
+        "cycle2": 41150,
+        "cycle5": 58700
+      }
+    },
+    "every_4_6_months": {
+      "input": {
+        "frequency": "every_4_6_months",
+        "average_ticket": 100,
+        "multipliers": {
+          "bronze": 1,
+          "silver": 1,
+          "gold": 1.1,
+          "platinum": 1.2,
+          "diamond": 1.3
+        },
+        "rewards": {
+          "bronze milestone 1": "retail_product",
+          "bronze milestone 2": "diagnosis_cross_sell",
+          "bronze milestone 3": "booster_x2",
+          "bronze to silver": "silver_tier_benefits",
+          "silver milestone 1": "low_cost_treatment",
+          "silver milestone 2": "booster_x2",
+          "silver milestone 3": "surprise_reward",
+          "silver milestone 4": "low_cost_treatment",
+          "silver milestone 5": "low_cost_treatment",
+          "silver to gold": "gold_tier_benefits",
+          "gold milestone 1": "retail_product",
+          "gold milestone 2": "low_cost_treatment",
+          "gold milestone 3": "surprise_reward",
+          "gold milestone 4": "low_cost_treatment",
+          "gold milestone 5": "low_cost_treatment",
+          "gold milestone 6": "retail_product",
+          "gold to platinum": "platinum_tier_benefits",
+          "platinum milestone 1": "tbd",
+          "platinum milestone 2": "tbd",
+          "platinum milestone 3": "tbd",
+          "platinum milestone 4": "tbd",
+          "platinum to diamond": "diamond_tier_benefits",
+          "diamond milestone 1": "tbd"
+        }
+      },
+      "t_total": 12,
+      "program": [
+        {
+          "milestone": "bronze milestone 1",
+          "tier": "bronze",
+          "T": 1.25,
+          "reward": "retail_product",
+          "xp_threshold": 1250
+        },
+        {
+          "milestone": "bronze milestone 2",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "diagnosis_cross_sell",
+          "xp_threshold": 2250
+        },
+        {
+          "milestone": "bronze to silver",
+          "tier": "bronze",
+          "T": 1,
+          "reward": "silver_tier_benefits",
+          "xp_threshold": 3250
+        },
+        {
+          "milestone": "silver milestone 1",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 5000
+        },
+        {
+          "milestone": "silver milestone 2",
+          "tier": "silver",
+          "T": 1.75,
+          "reward": "booster_x2",
+          "xp_threshold": 6750
+        },
+        {
+          "milestone": "silver to gold",
+          "tier": "silver",
+          "T": 2,
+          "reward": "gold_tier_benefits",
+          "xp_threshold": 8750
+        },
+        {
+          "milestone": "gold milestone 1",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "retail_product",
+          "xp_threshold": 11500
+        },
+        {
+          "milestone": "gold milestone 2",
+          "tier": "gold",
+          "T": 2.5,
+          "reward": "low_cost_treatment",
+          "xp_threshold": 14250
+        },
+        {
+          "milestone": "gold to platinum",
+          "tier": "gold",
+          "T": 1,
+          "reward": "platinum_tier_benefits",
+          "xp_threshold": 15350
+        },
+        {
+          "milestone": "platinum milestone 1",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 19550
+        },
+        {
+          "milestone": "platinum milestone 2",
+          "tier": "platinum",
+          "T": 3.5,
+          "reward": "tbd",
+          "xp_threshold": 23750
+        },
+        {
+          "milestone": "platinum to diamond",
+          "tier": "platinum",
+          "T": 1,
+          "reward": "diamond_tier_benefits",
+          "xp_threshold": 24950
+        }
+      ],
+      "diamond": {
+        "T": 4.5,
+        "base_xp": 24950.0,
+        "xp_per_cycle": 5850.0,
+        "reward": "tbd",
+        "cycle1": 30800,
+        "cycle2": 36650,
+        "cycle5": 54200
+      }
+    }
+  }
+}
