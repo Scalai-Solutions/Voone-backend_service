@@ -1,3 +1,4 @@
+import type { SlotKind } from "./tier-algorithm-slots";
 import {
   CATEGORIES,
   CONFIG_VERSION,
@@ -425,23 +426,25 @@ interface BeamState {
   key: string;
 }
 
-/**
- * Pick the whole ladder at once, by beam search.
- *
- * Not greedy, and that is the point: choosing the best fit for each milestone in turn
- * burns the good items early and leaves nothing that can still be worth strictly more
- * later, so the chain dead-ends. The beam keeps 400 partial ladders alive instead.
- */
-export const chooseRewards = (
-  ms: Milestone[],
-  cands: Candidate[],
-  rx: Relaxation
-): ChosenReward[] | null => {
-  const rewards = ms.filter((m) => m.type === "premio");
+/** A rule that narrows what a milestone may be given, on top of the engine's own. */
+export type CandidateFilter = (m: Milestone, c: Candidate) => boolean;
 
-  const sets = rewards.map((m) => {
+/**
+ * The reward options each milestone may be given, within its cost and value caps and closest to its
+ * value target first. An optional `filter` narrows the candidates a milestone sees; without one this
+ * is exactly what the engine has always done.
+ */
+const optionSetsFor = (
+  rewards: Milestone[],
+  cands: Candidate[],
+  rx: Relaxation,
+  filter?: CandidateFilter
+): RewardOption[][] =>
+  rewards.map((m) => {
     const all = buildOptions(
-      cands.filter((c) => rx.earlyAll || !m.early || CATEGORIES[c.cat].early),
+      cands.filter(
+        (c) => (rx.earlyAll || !m.early || CATEGORIES[c.cat].early) && (!filter || filter(m, c))
+      ),
       Boolean(rx.triple) && !m.early
     ).filter((o) => o.cost <= m.cb * (1 + rx.tol) + 1e-9 && o.value <= rx.capMult * m.V + 1e-9);
 
@@ -452,6 +455,30 @@ export const chooseRewards = (
     return all.slice(0, rx.triple ? 160 : 220);
   });
 
+/**
+ * Pick the whole ladder at once, by beam search.
+ *
+ * Not greedy, and that is the point: choosing the best fit for each milestone in turn
+ * burns the good items early and leaves nothing that can still be worth strictly more
+ * later, so the chain dead-ends. The beam keeps 400 partial ladders alive instead.
+ */
+export const chooseRewards = (
+  ms: Milestone[],
+  cands: Candidate[],
+  rx: Relaxation,
+  filter?: CandidateFilter
+): ChosenReward[] | null => {
+  const rewards = ms.filter((m) => m.type === "premio");
+
+  return searchLadder(rewards, optionSetsFor(rewards, cands, rx, filter), rx);
+};
+
+/** The beam search over a chain of reward milestones and the options each of them may be given. */
+const searchLadder = (
+  rewards: Milestone[],
+  sets: RewardOption[][],
+  rx: Relaxation
+): ChosenReward[] | null => {
   const inChain = (st: BeamState, id: string): boolean => {
     for (let x: BeamState | null = st; x && x.o; x = x.parent) {
       if (x.o.items.some((it) => it.id === id)) return true;
@@ -526,6 +553,58 @@ export const chooseRewards = (
 
     return { m, o: best[i], alts };
   });
+};
+
+/** What a reward slot of this kind may be given: products for a retail slot, treatments for the rest. */
+const kindAccepts = (kind: SlotKind, c: Candidate): boolean =>
+  kind === "premio-retail"
+    ? c.cat === "COS"
+    : kind === "premio-treatment"
+      ? c.cat !== "COS"
+      : false;
+
+/**
+ * Choose the catalogue item for each reward slot of a ladder whose slots have a kind (the tier
+ * algorithm's), with the same budgeted search as `chooseRewards`: a retail slot only sees products,
+ * a treatment slot only treatments.
+ *
+ * A slot nobody has decided (`pending`), and a slot with nothing in its category that fits its
+ * budget, is left out of the search and returned in `pending` rather than failing the whole ladder:
+ * the clinic chooses those by hand, and a programme with one left cannot be published. Null only when
+ * the slots that do have options cannot be ordered under this relaxation, which is the caller's cue
+ * to try a looser one, as `run` does.
+ *
+ * Medical items never get here: `cands` comes from `candidates()`, which excludes them.
+ */
+export const chooseTypedRewards = (
+  ms: Milestone[],
+  cands: Candidate[],
+  rx: Relaxation,
+  kindOf: (m: Milestone) => SlotKind
+): { chosen: ChosenReward[]; pending: Milestone[] } | null => {
+  const pending: Milestone[] = [];
+  const chain: Milestone[] = [];
+  const sets: RewardOption[][] = [];
+
+  for (const m of ms.filter((x) => x.type === "premio")) {
+    const kind = kindOf(m);
+    const options =
+      kind === "premio-retail" || kind === "premio-treatment"
+        ? optionSetsFor([m], cands, rx, (_m, c) => kindAccepts(kind, c))[0]
+        : [];
+
+    if (options.length === 0) {
+      pending.push(m);
+      continue;
+    }
+
+    chain.push(m);
+    sets.push(options);
+  }
+
+  const chosen = searchLadder(chain, sets, rx);
+
+  return chosen ? { chosen, pending } : null;
 };
 
 /* -------------------------------------------------------------------- step 6: perks */
@@ -732,7 +811,7 @@ export const chooseReferral = (
  * note for the centre; `sin_aviso` steps bend a number without changing what the
  * programme looks like.
  */
-const relaxationSteps = (candidateCount: number): Array<[string, Relaxation]> => [
+export const relaxationSteps = (candidateCount: number): Array<[string, Relaxation]> => [
   ["ninguna", { capMult: P.cap, earlyAll: false, nonStrict: false, tol: P.tol }],
   ["sin_aviso", { capMult: P.cap, earlyAll: false, nonStrict: false, tol: 0.3 }],
   ["sin_aviso", { capMult: P.cap, earlyAll: false, nonStrict: false, tol: 0.5 }],
