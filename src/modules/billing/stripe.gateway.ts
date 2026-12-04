@@ -2,7 +2,7 @@ import type { BillingInterval } from "@prisma/client";
 import Stripe from "stripe";
 
 import type { BillingSettings } from "./billing.config";
-import { BillingSignatureError } from "./billing.errors";
+import { BillingEventUnreadableError, BillingSignatureError } from "./billing.errors";
 import type { BillingGateway } from "./billing.gateway";
 import type {
   BillingEvent,
@@ -13,8 +13,11 @@ import type {
 
 /** The few Stripe calls billing makes, so tests can hand in a fake instead of the SDK. */
 export interface StripeApi {
-  checkout: { sessions: { create(params: Record<string, unknown>): Promise<{ url: string | null }> } };
-  billingPortal: { sessions: { create(params: Record<string, unknown>): Promise<{ url: string }> } };
+  checkout: {
+    // Typed with Stripe's own params, so a parameter the SDK drops fails the build, not a payment.
+    sessions: { create(params: Stripe.Checkout.SessionCreateParams): Promise<{ url: string | null }> };
+  };
+  billingPortal: { sessions: { create(params: Stripe.BillingPortal.SessionCreateParams): Promise<{ url: string }> } };
   subscriptions: { retrieve(id: string): Promise<unknown> };
 }
 
@@ -96,7 +99,7 @@ export class StripeGateway implements BillingGateway {
       mode: "subscription",
       // Card first: it confirms in seconds, so the programme can start. SEPA is added later by
       // the clinic in the customer portal.
-      payment_method_types: ["card"],
+      allowed_payment_method_types: ["card"],
       line_items: [
         {
           price: this.settings.prices[input.interval],
@@ -107,10 +110,21 @@ export class StripeGateway implements BillingGateway {
       billing_address_collection: "required",
       tax_id_collection: { enabled: true },
       name_collection: { business: { enabled: true, optional: false } },
-      ...(input.customerEmail ? { customer_email: input.customerEmail } : {}),
+      ...(input.customerId
+        ? { customer: input.customerId }
+        : input.customerEmail
+          ? { customer_email: input.customerEmail }
+          : {}),
       client_reference_id: input.clinicId,
       metadata: { clinicId: input.clinicId, inviteId: input.inviteId },
-      subscription_data: { metadata: { clinicId: input.clinicId } },
+      subscription_data: {
+        metadata: { clinicId: input.clinicId },
+        // On the subscription as well as on the line, so a plan switch in the portal keeps the IVA.
+        default_tax_rates: [this.settings.taxRateId]
+      },
+      // The shortest Stripe allows. An abandoned session cannot be paid later, which keeps one
+      // clinic from ending up with two subscriptions from two old tabs.
+      expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
       locale: "es",
       success_url: input.successUrl,
       cancel_url: input.cancelUrl
@@ -149,6 +163,14 @@ export class StripeGateway implements BillingGateway {
       throw new BillingSignatureError(error);
     }
 
+    try {
+      return this.normalise(event);
+    } catch (error) {
+      throw new BillingEventUnreadableError(error);
+    }
+  }
+
+  private normalise(event: Stripe.Event): BillingEvent {
     const base = { id: event.id, createdAt: new Date(event.created * 1000) };
     const object: unknown = event.data.object;
     const raw = isRaw(object) ? object : {};

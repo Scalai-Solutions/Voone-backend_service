@@ -1,7 +1,7 @@
 import Stripe from "stripe";
 import { describe, expect, it } from "vitest";
 
-import { BillingSignatureError } from "../../src/modules/billing/billing.errors";
+import { BillingEventUnreadableError, BillingSignatureError } from "../../src/modules/billing/billing.errors";
 import { StripeGateway } from "../../src/modules/billing/stripe.gateway";
 import type { BillingSettings } from "../../src/modules/billing/billing.config";
 
@@ -64,6 +64,16 @@ describe("StripeGateway.verifyWebhook", () => {
       stripeType: "customer.created",
       createdAt: new Date(1_796_000_123 * 1000)
     });
+  });
+});
+
+describe("StripeGateway unreadable events", () => {
+  it("tells an event it cannot read apart from a forged one", () => {
+    const { body, signature } = signed(
+      envelope("customer.subscription.updated", { id: "sub_1" })
+    );
+
+    expect(() => gateway().verifyWebhook(body, signature)).toThrow(BillingEventUnreadableError);
   });
 });
 
@@ -215,17 +225,48 @@ describe("StripeGateway.createCheckout", () => {
     expect(result).toEqual({ url: "https://checkout.stripe.test/c/pay_1" });
     expect(captured.params).toMatchObject({
       mode: "subscription",
-      payment_method_types: ["card"],
+      allowed_payment_method_types: ["card"],
       line_items: [{ price: "price_year", quantity: 1, tax_rates: ["txr_iva21"] }],
       billing_address_collection: "required",
       tax_id_collection: { enabled: true },
       customer_email: "pagos@clinica.test",
       client_reference_id: "clinic-1",
       metadata: { clinicId: "clinic-1", inviteId: "invite-1" },
-      subscription_data: { metadata: { clinicId: "clinic-1" } },
+      subscription_data: {
+        metadata: { clinicId: "clinic-1" },
+        // On the subscription as well as on the line, so a plan switch in the portal keeps the IVA.
+        default_tax_rates: ["txr_iva21"]
+      },
       success_url: "https://voone.es/pago/exito",
       cancel_url: "https://voone.es/pago/cancelado"
     });
+  });
+
+  it("never sends the parameter the current Stripe SDK removed", async () => {
+    await new StripeGateway(SETTINGS, client as never).createCheckout(input);
+
+    expect(captured.params).not.toHaveProperty("payment_method_types");
+  });
+
+  it("lets the session expire after 30 minutes, so an abandoned one cannot be paid later", async () => {
+    const before = Math.floor(Date.now() / 1000);
+
+    await new StripeGateway(SETTINGS, client as never).createCheckout(input);
+
+    const expires = captured.params?.expires_at as number;
+
+    expect(expires).toBeGreaterThanOrEqual(before + 30 * 60);
+    expect(expires).toBeLessThanOrEqual(before + 31 * 60);
+  });
+
+  it("checks out for the clinic's existing Stripe customer instead of making a second one", async () => {
+    await new StripeGateway(SETTINGS, client as never).createCheckout({
+      ...input,
+      customerId: "cus_existing"
+    });
+
+    expect(captured.params).toMatchObject({ customer: "cus_existing" });
+    expect(captured.params).not.toHaveProperty("customer_email");
   });
 
   it("uses the monthly price for a monthly checkout and omits an unknown email", async () => {

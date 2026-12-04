@@ -97,7 +97,13 @@ afterAll(async () => {
 beforeEach(async () => {
   await wipe();
   clinic = await db.clinic.create({
-    data: { slug: `${PREFIX}-a`, name: "Enforcement", addressLine: "Calle 1", pincode: "28001" }
+    data: {
+      slug: `${PREFIX}-a`,
+      name: "Enforcement",
+      addressLine: "Calle 1",
+      pincode: "28001",
+      isActive: false // a centre being set up; active centres count as established
+    }
   });
 });
 

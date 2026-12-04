@@ -168,11 +168,46 @@ describe("idempotence and ordering", () => {
 
     expect(await service.apply(event)).toBe("applied");
   });
+
+  it("rolls the event id back when the state change itself fails, after the id was written", async () => {
+    // Another clinic already holds this Stripe customer, so the update violates a unique index
+    // AFTER the event row was inserted: the whole transaction must undo both.
+    const other = await db.clinic.create({
+      data: { name: "Other", slug: `${PREFIX}-b`, addressLine: "Calle 2", pincode: "28002" }
+    });
+
+    await db.clinicBilling.create({ data: { clinicId: other.id, stripeCustomerId: "cus_1" } });
+
+    const event = checkout();
+
+    await expect(service.apply(event)).rejects.toMatchObject({ code: "P2002" });
+    expect(await db.stripeEvent.count({ where: { id: event.id } })).toBe(0);
+  });
+
+  it("does not replace a live subscription with a second one, and says so", async () => {
+    const warnings: string[] = [];
+    const watching = new BillingEventService(db, gateway, (m) => warnings.push(m));
+
+    await watching.apply(checkout());
+    gateway.subscriptions.set("sub_2", subscription({ id: "sub_2", customerId: "cus_2", clinicId }));
+
+    const result = await watching.apply(
+      checkout({ createdAt: at(10), customerId: "cus_2", subscriptionId: "sub_2" })
+    );
+
+    expect(result).toBe("stale");
+    expect(await row()).toMatchObject({ stripeSubscriptionId: "sub_1", stripeCustomerId: "cus_1" });
+    expect(warnings.join(" ")).toMatch(/second subscription.*sub_2/i);
+  });
 });
 
 describe("failed and recovered payments", () => {
+  const stripeSays = (state: "ACTIVE" | "PAST_DUE") =>
+    gateway.subscriptions.set("sub_1", subscription({ clinicId, state }));
+
   it("goes past due at the first failure, keeps that moment, and recovers on payment", async () => {
     await service.apply(checkout());
+    stripeSays("PAST_DUE");
 
     await service.apply(invoice("invoice.payment_failed", 60));
     expect(await row()).toMatchObject({ status: "PAST_DUE", pastDueSince: at(60) });
@@ -180,7 +215,18 @@ describe("failed and recovered payments", () => {
     await service.apply(invoice("invoice.payment_failed", 120));
     expect((await row())?.pastDueSince).toEqual(at(60));
 
+    stripeSays("ACTIVE");
     await service.apply(invoice("invoice.paid", 180));
+    expect(await row()).toMatchObject({ status: "ACTIVE", pastDueSince: null });
+  });
+
+  it("does not block a paying clinic over a failed one-off invoice while Stripe says the subscription is active", async () => {
+    await service.apply(checkout());
+    // A proration invoice from a plan switch failed; the subscription itself carries on.
+    stripeSays("ACTIVE");
+
+    await service.apply(invoice("invoice.payment_failed", 60));
+
     expect(await row()).toMatchObject({ status: "ACTIVE", pastDueSince: null });
   });
 

@@ -64,18 +64,31 @@ export class BillingEventService {
         return "unmatched";
       }
 
-      const created = await tx.clinicBilling.upsert({
-        where: { clinicId: clinic.id },
-        create: { clinicId: clinic.id },
-        update: {}
-      });
+      // Created if missing without failing when another event creates it first (two first events
+      // for one clinic can arrive together), then locked.
+      await tx.clinicBilling.createMany({ data: [{ clinicId: clinic.id }], skipDuplicates: true });
 
       // Two events for one clinic in flight at once must not overwrite each other's change.
-      await tx.$queryRaw`SELECT 1 FROM "ClinicBilling" WHERE "id" = ${created.id} FOR UPDATE`;
+      await tx.$queryRaw`SELECT 1 FROM "ClinicBilling" WHERE "clinicId" = ${clinic.id} FOR UPDATE`;
 
-      const current = await tx.clinicBilling.findUniqueOrThrow({ where: { id: created.id } });
+      const current = await tx.clinicBilling.findUniqueOrThrow({ where: { clinicId: clinic.id } });
 
       if (current.lastStripeEventAt && event.createdAt < current.lastStripeEventAt) return "stale";
+
+      // A second subscription while one is live is never allowed to replace it: the clinic would be
+      // billed by Stripe for both while this table knew about one. Left for a person to refund.
+      if (
+        event.type === "checkout.completed" &&
+        (current.status === "ACTIVE" || current.status === "PAST_DUE") &&
+        current.stripeSubscriptionId &&
+        current.stripeSubscriptionId !== event.subscriptionId
+      ) {
+        this.warn(
+          `Clinic ${clinic.id} completed a second subscription ${event.subscriptionId} while ${current.stripeSubscriptionId} is ${current.status}. Not applied: cancel and refund the new one in Stripe.`
+        );
+
+        return "stale";
+      }
 
       // Events about a subscription the clinic replaced describe the past, except a new checkout,
       // which is how a clinic that cancelled starts again.
@@ -114,17 +127,11 @@ export class BillingEventService {
       case "invoice.paid":
         return event.subscriptionId ? this.gateway.getSubscription(event.subscriptionId) : null;
 
-      case "invoice.payment_failed": {
-        if (!event.subscriptionId) return null;
-
-        // Only needed to find the clinic when no checkout was seen first.
-        const known = await this.prisma.clinicBilling.findUnique({
-          where: { stripeCustomerId: event.customerId },
-          select: { id: true }
-        });
-
-        return known ? null : this.gateway.getSubscription(event.subscriptionId);
-      }
+      // Read from Stripe whatever we already know: whether the CLINIC is past due is the
+      // subscription's status, not the fact that some invoice failed. A failed proration invoice
+      // from a plan switch leaves the subscription active.
+      case "invoice.payment_failed":
+        return event.subscriptionId ? this.gateway.getSubscription(event.subscriptionId) : null;
 
       default:
         return null;
@@ -182,16 +189,6 @@ export class BillingEventService {
       } else if (state === "CANCELED") {
         data.status = "CANCELED";
       }
-    }
-
-    // A failed charge on a clinic that was paying starts the grace. It does not depend on the
-    // subscription's own status, which Stripe may update a moment later.
-    if (
-      event.type === "invoice.payment_failed" &&
-      (current.status === "ACTIVE" || current.status === "PAST_DUE")
-    ) {
-      data.status = "PAST_DUE";
-      data.pastDueSince = current.pastDueSince ?? event.createdAt;
     }
 
     return data;

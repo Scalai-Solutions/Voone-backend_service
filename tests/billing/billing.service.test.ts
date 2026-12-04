@@ -57,7 +57,10 @@ beforeEach(async () => {
       slug: `${PREFIX}-a`,
       addressLine: "Calle 1",
       pincode: "28001",
-      billingEmail: "pagos@clinica.test"
+      billingEmail: "pagos@clinica.test",
+      // A centre still being set up. Provisioning creates clinics inactive; an active one counts
+      // as already established and is never blocked by billing.
+      isActive: false
     }
   });
 
@@ -96,6 +99,22 @@ describe("createInvite", () => {
     await expect(service.createInvite(clinicId, { includesOnboarding: false })).rejects.toThrow(
       AlreadyPaidError
     );
+  });
+
+  it("sends a clinic with a failed payment to the portal instead of starting a second subscription", async () => {
+    await db.clinicBilling.create({ data: { clinicId, status: "PAST_DUE", stripeCustomerId: "cus_svc_pastdue" } });
+
+    await expect(service.createInvite(clinicId, { includesOnboarding: false })).rejects.toThrow(
+      AlreadyPaidError
+    );
+  });
+
+  it("cancels the clinic's earlier unused links when a new one is made", async () => {
+    const first = (await service.createInvite(clinicId, { includesOnboarding: false })).url.replace(`${FRONTEND}/pago/`, "");
+
+    await service.createInvite(clinicId, { includesOnboarding: false });
+
+    await expect(service.checkoutForInvite(first, "MONTH")).rejects.toThrow(InviteNotFoundError);
   });
 });
 
@@ -137,6 +156,26 @@ describe("checkoutForInvite", () => {
       await expect(service.checkoutForInvite(token, "MONTH")).rejects.toThrow(InviteNotFoundError);
     }
 
+    expect(gateway.checkouts).toHaveLength(0);
+  });
+
+  it("checks out against the clinic's existing Stripe customer once it has cancelled", async () => {
+    const token = await tokenOf();
+
+    await db.clinicBilling.create({
+      data: { clinicId, status: "CANCELED", stripeCustomerId: "cus_old" }
+    });
+    await service.checkoutForInvite(token, "MONTH");
+
+    expect(gateway.checkouts[0]).toMatchObject({ customerId: "cus_old" });
+  });
+
+  it("refuses a clinic that is past due, which has a subscription to fix and not a new one to start", async () => {
+    const token = await tokenOf();
+
+    await db.clinicBilling.create({ data: { clinicId, status: "PAST_DUE", stripeCustomerId: "cus_svc_pastdue" } });
+
+    await expect(service.checkoutForInvite(token, "MONTH")).rejects.toThrow(AlreadyPaidError);
     expect(gateway.checkouts).toHaveLength(0);
   });
 
@@ -207,6 +246,19 @@ describe("setBillingStartsAt", () => {
 
     await service.setBillingStartsAt(clinicId, null);
     expect((await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).billingStartsAt).toBeNull();
+  });
+});
+
+describe("PrismaBillingGuard and established clinics", () => {
+  it("never blocks an active clinic that has no programme, as clinics on the older template model have none", async () => {
+    await db.clinic.update({ where: { id: clinicId }, data: { isActive: true } });
+
+    await expect(guard.assertCanOperate(clinicId)).resolves.toBeUndefined();
+    await expect(guard.assertCanPublishFirstProgramme(clinicId)).resolves.toBeUndefined();
+  });
+
+  it("still blocks an inactive clinic that has not paid", async () => {
+    await expect(guard.assertCanOperate(clinicId)).rejects.toThrow(BillingRequiredError);
   });
 });
 

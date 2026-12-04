@@ -214,15 +214,17 @@ describe("GET /billing/invites/:token", () => {
     expect(JSON.stringify(body)).not.toMatch(/clinic|Billing route/i);
   });
 
-  it("is rate limited per address", async () => {
+  it("is rate limited per link, so one link cannot open endless Stripe sessions", async () => {
     const base = await start({ inviteLimit: 3 });
     const statuses: number[] = [];
 
     for (let i = 0; i < 5; i += 1) {
-      statuses.push((await call(base, "GET", "/billing/invites/guess")).status);
+      statuses.push((await call(base, "GET", "/billing/invites/guess-one")).status);
     }
 
     expect(statuses).toEqual([404, 404, 404, 429, 429]);
+    // Another link is unaffected: behind the frontend every visitor shares one address.
+    expect((await call(base, "GET", "/billing/invites/guess-two")).status).toBe(404);
   });
 });
 

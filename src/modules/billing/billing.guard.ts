@@ -40,19 +40,23 @@ export class PrismaBillingGuard implements BillingGuard {
   /** The one place a clinic's billing row and programme are read to decide anything. */
   async evaluate(clinicId: string): Promise<{
     billing: ClinicBilling | null;
-    hasLiveProgramme: boolean;
+    established: boolean;
     access: BillingAccess;
   }> {
-    const [billing, live] = await Promise.all([
+    const [billing, live, clinic] = await Promise.all([
       this.prisma.clinicBilling.findUnique({ where: { clinicId } }),
-      this.prisma.onboardingProgram.count({ where: { clinicId, status: "ACTIVO" } })
+      this.prisma.onboardingProgram.count({ where: { clinicId, status: "ACTIVO" } }),
+      this.prisma.clinic.findUnique({ where: { id: clinicId }, select: { isActive: true } })
     ]);
-    const hasLiveProgramme = live > 0;
+    // Already running before billing: a live programme, or simply active. Clinics on the older
+    // template model have no programme, so a programme alone would switch them off. Provisioning
+    // creates every new clinic inactive, so "active" never describes one still being set up.
+    const established = live > 0 || clinic?.isActive === true;
 
     return {
       billing,
-      hasLiveProgramme,
-      access: billingAccess(billing, this.now(), { hasLiveProgramme })
+      established,
+      access: billingAccess(billing, this.now(), { established })
     };
   }
 
@@ -69,9 +73,9 @@ export class PrismaBillingGuard implements BillingGuard {
   }
 
   async assertCanPublishFirstProgramme(clinicId: string): Promise<void> {
-    const { billing, hasLiveProgramme } = await this.evaluate(clinicId);
+    const { billing, established } = await this.evaluate(clinicId);
 
-    if (!canPublishFirstProgramme(billing, { hasLiveProgramme })) {
+    if (!canPublishFirstProgramme(billing, { established })) {
       throw new BillingRequiredError(PUBLISH_REFUSAL);
     }
   }

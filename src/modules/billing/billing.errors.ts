@@ -46,8 +46,8 @@ export class InviteNotFoundError extends AppError {
 
 /** The clinic already pays, so there is nothing to check out. */
 export class AlreadyPaidError extends AppError {
-  constructor() {
-    super("Este centro ya tiene el pago al día.", {
+  constructor(message = "Este centro ya tiene el pago al día.") {
+    super(message, {
       statusCode: 409,
       code: "BILLING_ALREADY_ACTIVE",
       expose: true,
@@ -72,5 +72,17 @@ export class NoSubscriptionError extends AppError {
 export class BillingForbiddenError extends AppError {
   constructor(message = "No tienes permiso para gestionar la facturación.") {
     super(message, { statusCode: 403, code: "BILLING_FORBIDDEN", expose: true });
+  }
+}
+
+/**
+ * A webhook whose signature is good but whose content billing cannot read. Retrying cannot help, so
+ * the route acknowledges it and logs it; refusing would make Stripe retry for days and then disable
+ * the endpoint, which loses every later event.
+ */
+export class BillingEventUnreadableError extends Error {
+  constructor(cause?: unknown) {
+    super("Unreadable Stripe event", { cause });
+    this.name = "BillingEventUnreadableError";
   }
 }

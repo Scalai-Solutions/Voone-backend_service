@@ -20,8 +20,8 @@ const snap = (over: Partial<BillingSnapshot> & { status: BillingStatus }): Billi
   ...over
 });
 
-const LIVE = { hasLiveProgramme: true };
-const NONE_LIVE = { hasLiveProgramme: false };
+const LIVE = { established: true };
+const NONE_LIVE = { established: false };
 
 describe("billingAccess", () => {
   it("allows a paid clinic with no banner", () => {
@@ -52,12 +52,17 @@ describe("billingAccess", () => {
     expect(result).toEqual({ allowed: false, banner: { kind: "payment_required" } });
   });
 
-  it("never cuts off a past-due clinic whose start of trouble was not recorded", () => {
-    const result = billingAccess(
-      snap({ status: "PAST_DUE", currentPeriodEnd: ago(2 * DAY) }),
-      NOW,
-      LIVE
-    );
+  it("counts the grace from the paid-up date when the start of trouble was not recorded", () => {
+    const recent = billingAccess(snap({ status: "PAST_DUE", currentPeriodEnd: ago(2 * DAY) }), NOW, LIVE);
+    const old = billingAccess(snap({ status: "PAST_DUE", currentPeriodEnd: ago(20 * DAY) }), NOW, LIVE);
+
+    expect(recent.allowed).toBe(true);
+    expect(recent.banner.kind).toBe("payment_failed");
+    expect(old).toEqual({ allowed: false, banner: { kind: "payment_required" } });
+  });
+
+  it("never cuts off a past-due clinic with no date at all to count from", () => {
+    const result = billingAccess(snap({ status: "PAST_DUE" }), NOW, LIVE);
 
     expect(result.allowed).toBe(true);
     expect(result.banner.kind).toBe("payment_failed");

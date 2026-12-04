@@ -24,8 +24,12 @@ export interface BillingAccess {
 }
 
 export interface AccessContext {
-  /** Whether the clinic already has a published (ACTIVO) programme. */
-  hasLiveProgramme: boolean;
+  /**
+   * Whether the clinic was already running before billing: it has a published (ACTIVO) programme,
+   * or it is active, as clinics on the older template model have no programme at all. A centre
+   * still being set up is neither.
+   */
+  established: boolean;
 }
 
 const OK: BillingAccess = { allowed: true, banner: { kind: "none" } };
@@ -47,15 +51,17 @@ const plusGrace = (from: Date) => new Date(from.getTime() + GRACE_DAYS * DAY);
 export const billingAccess = (
   billing: BillingSnapshot | null,
   now: Date,
-  { hasLiveProgramme }: AccessContext
+  { established }: AccessContext
 ): BillingAccess => {
   if (billing?.status === "ACTIVE") return OK;
 
   if (billing?.status === "PAST_DUE") {
-    const since = billing.pastDueSince ?? billing.currentPeriodEnd ?? now;
-    const accessUntil = plusGrace(since);
+    // Counted from the first failure, or from the paid-up date when that was never recorded. With
+    // neither there is nothing to count from, and the clinic is left working rather than cut off.
+    const since = billing.pastDueSince ?? billing.currentPeriodEnd;
+    const accessUntil = plusGrace(since ?? now);
 
-    if (billing.pastDueSince === null || now < accessUntil) {
+    if (!since || now < accessUntil) {
       return { allowed: true, banner: { kind: "payment_failed", accessUntil } };
     }
 
@@ -77,16 +83,16 @@ export const billingAccess = (
       : BLOCKED;
   }
 
-  return hasLiveProgramme ? OK : BLOCKED;
+  return established ? OK : BLOCKED;
 };
 
 /**
  * Whether a draft may become a clinic's first live programme. Payment unlocks this; it does not
- * publish by itself, so the team still reviews the programme. A clinic that already has a live
- * programme is only replacing it, and an admin-set start date counts as a decision to bill later.
+ * publish by itself, so the team still reviews the programme. A clinic that was already
+ * running is only replacing it, and an admin-set start date counts as a decision to bill later.
  */
 export const canPublishFirstProgramme = (
   billing: BillingSnapshot | null,
-  { hasLiveProgramme }: AccessContext
+  { established }: AccessContext
 ): boolean =>
-  hasLiveProgramme || billing?.status === "ACTIVE" || (billing?.billingStartsAt ?? null) !== null;
+  established || billing?.status === "ACTIVE" || (billing?.billingStartsAt ?? null) !== null;

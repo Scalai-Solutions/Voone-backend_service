@@ -4,7 +4,6 @@ import { z } from "zod";
 import { asyncHandler } from "../../common/middleware/async-handler";
 import { createFixedWindowLimiter } from "../../common/middleware/rate-limit";
 import { createRequireStaffKeyInProduction } from "../../common/middleware/staff-key";
-import { clientIp } from "../../common/utils/client-ip";
 import { config } from "../../config/env";
 import { BillingForbiddenError, BillingNotConfiguredError } from "../../modules/billing/billing.errors";
 import type { PrismaBillingGuard } from "../../modules/billing/billing.guard";
@@ -19,7 +18,7 @@ export interface BillingRouterDeps {
   staffKey?: string;
   /** Overrides "production refuses when no staff key is set". For tests. */
   failClosed?: boolean;
-  /** Checkout-link requests per address per ten minutes. */
+  /** Checkout requests per payment link per ten minutes. */
   inviteRateLimit?: number;
 }
 
@@ -69,9 +68,11 @@ export const createBillingRouter = (deps: BillingRouterDeps): Router => {
     deps.failClosed ?? process.env.NODE_ENV === "production"
   );
   const inviteLimiter = createFixedWindowLimiter({
-    limit: deps.inviteRateLimit ?? 20,
+    // Per link, not per address: behind the frontend every visitor arrives from the same server
+    // address, so a per-address bucket would be shared by every clinic.
+    limit: deps.inviteRateLimit ?? 10,
     windowMs: 10 * 60 * 1000,
-    key: (req) => clientIp(req)
+    key: (req) => req.params.token
   });
 
   const serviceOrThrow = (): BillingService => {

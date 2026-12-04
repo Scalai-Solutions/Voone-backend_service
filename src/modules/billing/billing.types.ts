@@ -42,6 +42,9 @@ export interface CreateCheckoutInput {
   clinicId: string;
   inviteId: string;
   interval: BillingInterval;
+  /** The clinic's existing Stripe customer, so a clinic that cancelled and returns keeps one. */
+  customerId?: string;
+  /** Used only when there is no customer yet. */
   customerEmail?: string;
   successUrl: string;
   cancelUrl: string;

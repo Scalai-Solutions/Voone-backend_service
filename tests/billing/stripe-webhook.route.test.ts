@@ -170,6 +170,26 @@ describe("POST /webhooks/stripe", () => {
     expect(await db.clinicBilling.findUnique({ where: { clinicId } })).toMatchObject({ status: "ACTIVE" });
   });
 
+  it("acknowledges an event it cannot read, so Stripe does not retry it for days", async () => {
+    const url = await start();
+    const unreadable = event("customer.subscription.updated", { id: "sub_x" });
+
+    expect((await post(url, unreadable)).status).toBe(200);
+  });
+
+  it("acknowledges an event that fails for a reason no retry can fix", async () => {
+    const url = await start();
+    const other = await db.clinic.create({
+      data: { name: "Other", slug: `${PREFIX}-b`, addressLine: "Calle 2", pincode: "28002" }
+    });
+
+    await db.clinicBilling.create({ data: { clinicId: other.id, stripeCustomerId: "cus_hook" } });
+
+    // The customer already belongs to another clinic: a unique violation on every attempt.
+    expect((await post(url, checkoutCompleted())).status).toBe(200);
+    expect(await db.clinicBilling.findUnique({ where: { clinicId } })).toBeNull();
+  });
+
   it("acknowledges an event type billing does not use", async () => {
     const url = await start();
 

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import type { BillingInterval, PrismaClient } from "@prisma/client";
+import type { BillingInterval, BillingStatus, PrismaClient } from "@prisma/client";
 
 import { AlreadyPaidError, InviteNotFoundError, NoSubscriptionError } from "./billing.errors";
 import type { BillingGateway } from "./billing.gateway";
@@ -44,14 +44,22 @@ export class BillingService {
   ): Promise<{ url: string; expiresAt: Date }> {
     const billing = await this.prisma.clinicBilling.findUnique({ where: { clinicId } });
 
-    if (billing?.status === "ACTIVE") throw new AlreadyPaidError();
+    this.refuseIfSubscribed(billing?.status);
 
     const token = randomBytes(32).toString("base64url");
-    const expiresAt = new Date(this.now().getTime() + INVITE_DAYS * DAY);
+    const now = this.now();
+    const expiresAt = new Date(now.getTime() + INVITE_DAYS * DAY);
 
-    await this.prisma.billingInvite.create({
-      data: { clinicId, tokenHash: hashToken(token), expiresAt, includesOnboarding }
-    });
+    // One live link per clinic: an older one still open next to a new one is how a clinic pays twice.
+    await this.prisma.$transaction([
+      this.prisma.billingInvite.updateMany({
+        where: { clinicId, usedAt: null, expiresAt: { gt: now } },
+        data: { expiresAt: now }
+      }),
+      this.prisma.billingInvite.create({
+        data: { clinicId, tokenHash: hashToken(token), expiresAt, includesOnboarding }
+      })
+    ]);
 
     return { url: `${this.options.frontendUrl}/pago/${token}`, expiresAt };
   }
@@ -69,16 +77,31 @@ export class BillingService {
       where: { clinicId: invite.clinicId }
     });
 
-    if (billing?.status === "ACTIVE") throw new AlreadyPaidError();
+    this.refuseIfSubscribed(billing?.status);
 
     return this.gateway.createCheckout({
       clinicId: invite.clinicId,
       inviteId: invite.id,
       interval,
+      customerId: billing?.stripeCustomerId ?? undefined,
       customerEmail: invite.clinic.billingEmail ?? undefined,
       successUrl: `${this.options.frontendUrl}/pago/exito`,
       cancelUrl: `${this.options.frontendUrl}/pago/cancelado`
     });
+  }
+
+  /**
+   * A clinic that pays, or whose payment failed, already has a subscription. A second checkout would
+   * start another one that Stripe also charges, so it is sent to the portal to fix the first.
+   */
+  private refuseIfSubscribed(status: BillingStatus | undefined): void {
+    if (status === "ACTIVE") throw new AlreadyPaidError();
+
+    if (status === "PAST_DUE") {
+      throw new AlreadyPaidError(
+        "Este centro ya tiene una suscripción con un pago pendiente. Debe actualizar su método de pago desde «Gestionar facturación» en su panel."
+      );
+    }
   }
 
   async portalFor(clinicId: string): Promise<{ url: string }> {
