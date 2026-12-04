@@ -55,3 +55,15 @@ export class AlreadyPaidError extends AppError {
     });
   }
 }
+
+/** The clinic has no Stripe customer yet, so there is no portal to open. */
+export class NoSubscriptionError extends AppError {
+  constructor() {
+    super("Este centro todavía no tiene una suscripción. Completa primero el pago.", {
+      statusCode: 409,
+      code: "BILLING_NO_SUBSCRIPTION",
+      expose: true,
+      logged: true
+    });
+  }
+}
