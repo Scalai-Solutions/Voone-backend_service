@@ -227,15 +227,24 @@ if (pointsService) {
  */
 const catalogRepository = new PrismaCatalogRepository(prisma);
 
-const onboardingService = new OnboardingService(prisma, catalogRepository);
+const onboardingService = new OnboardingService(
+  prisma,
+  catalogRepository,
+  undefined,
+  billing?.guard
+);
 
 v1Router.use(
   createOnboardingRouter({
     onboarding: onboardingService,
     catalog: catalogRepository,
     visits: pointsService
-      ? new VisitService(prisma, pointsService, undefined, (visit) =>
-          notificationService.reviewRequests.notifyIfDue(visit)
+      ? new VisitService(
+          prisma,
+          pointsService,
+          undefined,
+          (visit) => notificationService.reviewRequests.notifyIfDue(visit),
+          billing?.guard
         )
       : undefined,
     rewards: new RewardService(prisma, undefined, pointsService ?? undefined),

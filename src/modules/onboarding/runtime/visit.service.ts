@@ -1,3 +1,4 @@
+import type { BillingGuard } from "../../billing/billing.guard";
 import {
   MemberBonoStatus,
   MemberRewardKind,
@@ -207,7 +208,9 @@ export class VisitService {
     private readonly prisma: PrismaClient,
     private readonly points: PointsService,
     private readonly now: () => Date = () => new Date(),
-    private readonly onVisitRecorded?: VisitRecordedHook
+    private readonly onVisitRecorded?: VisitRecordedHook,
+    /** Billing's say on whether the clinic may record new visits. Absent when billing is off. */
+    private readonly billingGuard?: BillingGuard
   ) {}
 
   async record(input: RecordVisitInput): Promise<VisitOutcome> {
@@ -238,6 +241,11 @@ export class VisitService {
       // either credit the wrong client or silently drop a real payment.
       throw new OnboardingError("Esa clave de operación ya se usó para otra persona.", 409);
     }
+
+    // Only a NEW visit needs the clinic's payment to be in order. The retry of one already recorded
+    // is answered whatever the billing state: refusing it would leave reception unsure whether a
+    // real payment was counted.
+    if (!existing) await this.billingGuard?.assertCanOperate(input.clinicId);
 
     const opened = existing
       ? { visit: existing, created: false as const }

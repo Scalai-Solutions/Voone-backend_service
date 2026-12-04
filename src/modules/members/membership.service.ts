@@ -1,3 +1,5 @@
+import { guardMemberCreation } from "../billing/guard-member-creation";
+import type { BillingGuard } from "../billing/billing.guard";
 import type { Clinic, Member, PrismaClient } from "@prisma/client";
 import type { z } from "zod";
 
@@ -41,9 +43,21 @@ export const signUpMember = async (
   clinic: Clinic,
   input: MembershipSignupInput,
   source: SignupSource,
-  now: Date = new Date()
+  now: Date = new Date(),
+  billingGuard?: BillingGuard
 ): Promise<SignUpResult> => {
   let created: Member | null;
+
+  // A clinic whose payment is not in order signs up no NEW members. Someone who is already a member
+  // and scans again is recognised as before: that is a counter, not a new person.
+  await guardMemberCreation(billingGuard, clinic.id, async () => {
+    const known = await db.member.findUnique({
+      where: { clinicId_phone: { clinicId: clinic.id, phone: input.phone } },
+      select: { id: true }
+    });
+
+    return known !== null;
+  });
 
   try {
     created = await insertMember(db, clinic, input, source, now);
