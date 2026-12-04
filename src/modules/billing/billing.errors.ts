@@ -1,0 +1,57 @@
+import { AppError } from "../../common/errors/app-error";
+
+/** Payment is needed before this can happen. 402, and the message is safe to show a clinic. */
+export class BillingRequiredError extends AppError {
+  constructor(message: string) {
+    super(message, { statusCode: 402, code: "BILLING_REQUIRED", expose: true });
+  }
+}
+
+/** Billing is off in this environment: the Stripe variables are not all set. */
+export class BillingNotConfiguredError extends AppError {
+  constructor() {
+    super("Los pagos no están disponibles en este momento.", {
+      statusCode: 503,
+      code: "BILLING_NOT_CONFIGURED",
+      expose: true,
+      logged: true
+    });
+  }
+}
+
+/** A webhook whose signature did not verify. Never exposes why. */
+export class BillingSignatureError extends AppError {
+  constructor(cause?: unknown) {
+    super("Invalid signature", {
+      statusCode: 400,
+      code: "BILLING_BAD_SIGNATURE",
+      expose: false,
+      logged: true,
+      cause
+    });
+  }
+}
+
+/** An invite link that is unknown, expired or used. One neutral answer for all three. */
+export class InviteNotFoundError extends AppError {
+  constructor() {
+    super("Este enlace de pago no es válido o ha caducado. Pide uno nuevo a Voone.", {
+      statusCode: 404,
+      code: "BILLING_INVITE_NOT_FOUND",
+      expose: true,
+      logged: true
+    });
+  }
+}
+
+/** The clinic already pays, so there is nothing to check out. */
+export class AlreadyPaidError extends AppError {
+  constructor() {
+    super("Este centro ya tiene el pago al día.", {
+      statusCode: 409,
+      code: "BILLING_ALREADY_ACTIVE",
+      expose: true,
+      logged: true
+    });
+  }
+}
