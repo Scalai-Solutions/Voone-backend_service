@@ -49,6 +49,7 @@
     "jsonwebtoken": "^9.0.3",
     "passkit-generator": "3.6.0",
     "sharp": "^0.34.5",
+    "stripe": "23.2.0",
     "zod": "^4.0.17"
   },
   "devDependencies": {

@@ -27,6 +27,9 @@ import {
   scanScreenTreatments
 } from "../../modules/treatments/treatment-catalogue.service";
 import { findClinicBySlug } from "../../modules/clinics/clinic.service";
+import { PrismaBillingGuard } from "../../modules/billing/billing.guard";
+import { billing } from "./billing.module";
+import { createBillingRouter } from "./billing.route";
 import {
   createPlan,
   listPlans,
@@ -224,18 +227,41 @@ if (pointsService) {
  */
 const catalogRepository = new PrismaCatalogRepository(prisma);
 
-const onboardingService = new OnboardingService(prisma, catalogRepository);
+const onboardingService = new OnboardingService(
+  prisma,
+  catalogRepository,
+  undefined,
+  billing?.guard
+);
 
 v1Router.use(
   createOnboardingRouter({
     onboarding: onboardingService,
     catalog: catalogRepository,
     visits: pointsService
-      ? new VisitService(prisma, pointsService, undefined, (visit) =>
-          notificationService.reviewRequests.notifyIfDue(visit)
+      ? new VisitService(
+          prisma,
+          pointsService,
+          undefined,
+          (visit) => notificationService.reviewRequests.notifyIfDue(visit),
+          billing?.guard
         )
       : undefined,
     rewards: new RewardService(prisma, undefined, pointsService ?? undefined),
+    findClinic: (slug) => findClinicBySlug(prisma, slug),
+    clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0
+  })
+);
+
+/**
+ * Billing: payment links, the dashboard status and the customer portal. The Stripe webhook is
+ * mounted in app.ts, ahead of the JSON parser. With billing off the routes that need Stripe
+ * answer 503 and the status route says nothing is due.
+ */
+v1Router.use(
+  createBillingRouter({
+    service: billing?.service ?? null,
+    guard: billing?.guard ?? new PrismaBillingGuard(prisma),
     findClinic: (slug) => findClinicBySlug(prisma, slug),
     clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0
   })

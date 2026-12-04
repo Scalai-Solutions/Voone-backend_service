@@ -27,6 +27,7 @@ import { clientIp } from "../../common/utils/client-ip";
 import { config } from "../../config/env";
 import { prisma } from "../../infrastructure/database/prisma-client";
 import { findClinicBySlug } from "../../modules/clinics/clinic.service";
+import { billing } from "./billing.module";
 import { withMemberCode } from "../../modules/members/member-code";
 import { OnboardingError } from "../../modules/onboarding/onboarding.service";
 import {
@@ -482,6 +483,10 @@ membersRouter.post(
       }
     });
 
+    // A clinic whose payment is not in order adds no new members. An existing one, matched by email
+    // or phone above, is only updated, as before.
+    if (!existing) await billing?.guard.assertCanOperate(clinic.id);
+
     const member = existing
       ? await prisma.member.update({
           where: { id: existing.id },
@@ -800,7 +805,9 @@ membersRouter.post(
       prisma,
       clinic,
       parsed.data,
-      parsed.data.consentSource ?? "qr_signup"
+      parsed.data.consentSource ?? "qr_signup",
+      undefined,
+      billing?.guard
     );
 
     /**

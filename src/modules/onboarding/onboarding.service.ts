@@ -1,3 +1,4 @@
+import type { BillingGuard } from "../billing/billing.guard";
 import {
   OnboardingProgramStatus,
   Prisma,
@@ -109,7 +110,9 @@ export class OnboardingService {
     private readonly prisma: PrismaClient,
     private readonly catalog: CatalogRepository,
     /** The generator a new programme gets when the caller does not say. Injected so a test can set it. */
-    private readonly defaultGeneratorFor: () => Generator = defaultGenerator
+    private readonly defaultGeneratorFor: () => Generator = defaultGenerator,
+    /** Billing's say on a clinic's first programme. Absent when billing is off, which enforces nothing. */
+    private readonly billingGuard?: BillingGuard
   ) {}
 
   private generate(
@@ -449,6 +452,11 @@ export class OnboardingService {
           409
         );
       }
+
+      // Payment unlocks a clinic's FIRST programme; it does not publish by itself, so the team
+      // still reviews the programme. A clinic that already has a live one is only replacing it.
+      // Checked last, after the programme's own problems, so a refusal here means "ready, unpaid".
+      if (!live) await this.billingGuard?.assertCanPublishFirstProgramme(clinicId);
 
       const superseded = await tx.onboardingProgram.updateMany({
         where: { clinicId, status: OnboardingProgramStatus.ACTIVO },

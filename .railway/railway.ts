@@ -109,6 +109,17 @@ export default defineRailway(() => {
       // Where Voone's own change-request mail goes. Unset, those mails are skipped.
       VOONE_SUPPORT_EMAIL: preserve(),
 
+      // --- Billing (Stripe) ---
+      // Optional as a set: unless the key, webhook secret, both prices and the tax rate are all
+      // present, billing is off and nothing is enforced. The two secrets are preserved so they are
+      // set once in Railway and never written here. Left undeclared, an apply would delete them.
+      STRIPE_SECRET_KEY: preserve(),
+      STRIPE_WEBHOOK_SECRET: preserve(),
+      STRIPE_PRICE_MONTHLY: preserve(),
+      STRIPE_PRICE_YEARLY: preserve(),
+      STRIPE_TAX_RATE_ES_21: preserve(),
+      STRIPE_PORTAL_CONFIGURATION: preserve(),
+
       // --- Image hosting (Bunny) ---
       // The access key is a secret. Unset, clinic and card image uploads stop working.
       BUNNY_STORAGE_ZONE: preserve(),
