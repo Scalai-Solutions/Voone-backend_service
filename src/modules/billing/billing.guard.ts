@@ -1,10 +1,6 @@
 import type { BillingInterval, BillingStatus, ClinicBilling, PrismaClient } from "@prisma/client";
 
-import {
-  billingAccess,
-  canPublishFirstProgramme,
-  type BillingAccess
-} from "./billing-access";
+import { billingAccess, canPublishFirstProgramme, type BillingAccess } from "./billing-access";
 import { BillingRequiredError } from "./billing.errors";
 
 /**

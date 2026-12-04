@@ -40,6 +40,7 @@ Frontend: admin billing panel, dashboard banner, `/pago/[token]` plus success an
 ## Tasks
 
 ### Task 1: Schema, migration, config, dependency
+
 - Add enums `BillingStatus {NONE ACTIVE PAST_DUE CANCELED}`, `BillingInterval {MONTH YEAR}`; models `ClinicBilling` (unique `clinicId`, `stripeCustomerId?` unique, `stripeSubscriptionId?` unique, `status @default(NONE)`, `interval?`, `currentPeriodEnd?`, `pastDueSince?`, `billingStartsAt?`, `lastStripeEventAt?`, timestamps), `StripeEvent` (`id` = Stripe event id as primary key, `type`, `receivedAt`, `processedAt?`), `BillingInvite` (`id uuid`, `clinicId`, `tokenHash` unique, `expiresAt`, `usedAt?`, `includesOnboarding`, `createdAt`), FK cascade to `Clinic`.
 - Hand-write the migration SQL; apply with `prisma migrate deploy` on local DB; `prisma generate`.
 - `env.ts`: five optional vars through `blankIsUnset`; export `billingConfigured` helper (secret key + webhook secret + both prices + tax rate all present).
@@ -47,47 +48,58 @@ Frontend: admin billing panel, dashboard banner, `/pago/[token]` plus success an
 - Test: a migration smoke test in `tests/billing/schema.test.ts` creating a clinic, a `ClinicBilling`, rejecting a second row for the same clinic and a duplicate event id.
 
 ### Task 2: `billingAccess` (pure)
+
 Signature: `billingAccess(billing: BillingSnapshot | null, now: Date, opts: {hasLiveProgramme: boolean}): {allowed: boolean; banner: {kind: "none"} | {kind: "payment_failed"; accessUntil: Date} | {kind: "payment_required"}}`. `GRACE_DAYS = 14`.
 Table tests: each status; `PAST_DUE` both sides of the boundary (13d23h allowed, 14d0h not); future `billingStartsAt` allowed; passed start inside and beyond grace; legacy clinic with live programme and no row allowed; same clinic with `CANCELED` not allowed; `ACTIVE` with null `currentPeriodEnd` allowed; no row and no live programme not allowed. Also `canPublishFirstProgramme(billing, opts)` per ruling 2.
 
 ### Task 3: Gateway port and Stripe adapter
+
 - `BillingGateway { createCheckout({clinicId, inviteId, customerEmail?, interval, successUrl, cancelUrl}): Promise<{url}>; createPortalSession({customerId, returnUrl}): Promise<{url}>; getSubscription(id): Promise<SubscriptionSnapshot>; verifyWebhook(rawBody: Buffer, signature: string): BillingEvent }`. `BillingEvent` is the normalised union from the architecture notes; throws `BillingSignatureError` on a bad signature.
 - `StripeGateway` implements it: Checkout `mode: "subscription"`, `payment_method_types: ["card"]` first, the interval's price, `line_items[].tax_rates: [STRIPE_TAX_RATE_ES_21]`, `billing_address_collection: "required"`, `tax_id_collection.enabled`, `customer_update` for name and address, `client_reference_id` = clinic id, metadata `{clinicId, inviteId}` on session and `subscription_data`; portal session with the explicit configuration id.
 - Tests with no network: `verifyWebhook` against Stripe's own `webhooks.generateTestHeaderString` (good signature, bad signature, stale timestamp), normalisation of fixture payloads for each of the five event types in both API shapes; `createCheckout` with an injected fake Stripe client asserting the exact parameters (prices, tax rate, card only, metadata).
 
 ### Task 4: `BillingEventService.apply(event)`
+
 Per rulings 3 to 6. Resolves the clinic from event `clinicId` or `ClinicBilling.stripeCustomerId`. Marks the invite `usedAt` on checkout completion.
 Tests (real DB, fake gateway): checkout completion creates the billing row ACTIVE; redelivered event is a no-op; an older event after a newer one is ignored; payment failed then paid clears `pastDueSince`; subscription deleted becomes CANCELED; an event for an unknown clinic is stored and ignored (200, logged); a throwing apply leaves no `StripeEvent` row.
 
 ### Task 5: `BillingService` and `BillingGuard`
+
 - `BillingService`: `createInvite(clinicId, {includesOnboarding})` returns `{url, expiresAt}` (token 32 random bytes base64url, sha256 stored, 14-day expiry); `checkoutForInvite(token, interval)`; `portalFor(slug)`; `statusFor(clinicId)` returns status, interval, `currentPeriodEnd`, banner; `setBillingStartsAt(clinicId, date|null)`.
 - `BillingGuard { assertCanPublishFirstProgramme(clinicId); assertCanOperate(clinicId) }` built from prisma, `enabled`, a clock. `BillingRequiredError` messages in Spanish.
 - Tests: invite expiry, used and unknown tokens answer the same neutral 404; an already-active clinic gets 409; guard allows everything when disabled; guard decisions follow `billingAccess`.
 
 ### Task 6: Routes and wiring
+
 - `billing.route.ts`: `POST /admin/clinics/:clinicId/billing/invites` and `PATCH /admin/clinics/:clinicId/billing` (start date), both requiring `x-actor-role: voone_admin` and the production-safe staff key; `GET /billing/invites/:token` with `createFixedWindowLimiter`; `GET /clinics/:slug/billing`; `POST /clinics/:slug/billing/portal` owner only (`x-voone-role`).
 - `stripe-webhook.route.ts`: mounted in `app.ts` before `express.json()` with `express.raw({type: "application/json"})`, no limiter or edge guard, 400 on a bad signature, 200 on duplicate or ignored, 500 on failure.
 - Billing off: those routes answer 503 `BILLING_NOT_CONFIGURED`; `GET /clinics/:slug/billing` still answers `banner: none`.
 - Tests mount the router factories like `tests/wallet/google-callback.test.ts`, including a signed raw-body webhook through the real `StripeGateway` with a test secret and a stubbed Stripe client.
 
 ### Task 7: Enforcement
+
 Optional `billingGuard` dependency, default none.
+
 - `OnboardingService.publish`: before the `$transaction` update, only when this is the clinic's first programme: `assertCanPublishFirstProgramme`. Message: "Para activar el programa, el centro debe completar primero el pago. Envía el enlace de pago desde la ficha del centro."
 - `VisitService.record`, `MembershipService.signUpMember` and the staff pass creation: `assertCanOperate` first. A replay of an already-recorded visit and re-scans of existing members are exempt. Message: "El pago de este centro está pendiente. Hasta que se regularice no se pueden registrar nuevas altas ni visitas."
 - Tests: with a guard that refuses, each path answers 402 with the message and writes nothing; with the real guard and rows: legacy clinic untouched, unpaid new clinic refused at publish, past-due in grace allowed, after grace refused, reads and QR unaffected.
 - Run the full backend suite before the PR.
 
 ### Task 8: Frontend
+
 Read `node_modules/next/dist/docs/` first (AGENTS.md warns of breaking changes).
+
 - Admin clinic page: a billing panel (status, period end, interval, "Enviar enlace de pago" copying the link, billing start date field). Name components so they do not clash with the existing invoicing-details `BillingStep`.
 - Dashboard: banner from `GET /clinics/:slug/billing` above `{children}` in the shell, and "Gestionar facturación" button for the owner only (literal `session.role === "owner"`).
 - Public `/pago/[token]` (calls a new `apiFetch`-based function, redirects to Stripe), `/pago/exito`, `/pago/cancelado`; interval choice monthly or yearly with the plus-IVA prices.
 - Dedicated Next proxy handlers (not the generic allowlist) for admin invite, start date, status and portal. `eslint`, `tsc`, tests.
 
 ### Task 9: Sandbox end-to-end (user steps flagged)
+
 Needs the sandbox webhook secret and a restricted sandbox key set by the user in their own terminal, plus the IVA `txr_` id. Using the Stripe CLI forward webhooks to a local backend; run: card checkout; failing card then success; portal switch to yearly; cancel at period end. Prove open risk 2 (card first, SEPA later) and write the result into the spec. Live mode only after the user confirms.
 
 ## Review focus
+
 - Event handler idempotent under concurrent duplicate delivery (two requests at once).
 - A clinic with a live programme and no billing row never refused.
 - Raw body untouched by `express.json()` (route order test through `buildApp` shape, not only the router).

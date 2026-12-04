@@ -60,7 +60,10 @@ export const createStripeWebhookRouter = ({ gateway, events }: StripeWebhookDeps
       } catch (error) {
         if (!(error instanceof BillingEventUnreadableError)) throw error;
 
-        console.error("Stripe webhook: unreadable event acknowledged without applying it.", error.cause);
+        console.error(
+          "Stripe webhook: unreadable event acknowledged without applying it.",
+          error.cause
+        );
         res.status(200).json({ received: true, result: "unreadable" });
 
         return;
@@ -73,7 +76,10 @@ export const createStripeWebhookRouter = ({ gateway, events }: StripeWebhookDeps
       } catch (error) {
         if (!isPermanent(error)) throw error;
 
-        console.error(`Stripe webhook: event ${event.id} cannot be applied and a retry would fail the same way.`, error);
+        console.error(
+          `Stripe webhook: event ${event.id} cannot be applied and a retry would fail the same way.`,
+          error
+        );
         res.status(200).json({ received: true, result: "failed" });
       }
     })

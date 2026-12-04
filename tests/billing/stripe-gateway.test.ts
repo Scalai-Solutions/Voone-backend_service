@@ -1,7 +1,10 @@
 import Stripe from "stripe";
 import { describe, expect, it } from "vitest";
 
-import { BillingEventUnreadableError, BillingSignatureError } from "../../src/modules/billing/billing.errors";
+import {
+  BillingEventUnreadableError,
+  BillingSignatureError
+} from "../../src/modules/billing/billing.errors";
 import { StripeGateway } from "../../src/modules/billing/stripe.gateway";
 import type { BillingSettings } from "../../src/modules/billing/billing.config";
 
@@ -69,9 +72,7 @@ describe("StripeGateway.verifyWebhook", () => {
 
 describe("StripeGateway unreadable events", () => {
   it("tells an event it cannot read apart from a forged one", () => {
-    const { body, signature } = signed(
-      envelope("customer.subscription.updated", { id: "sub_1" })
-    );
+    const { body, signature } = signed(envelope("customer.subscription.updated", { id: "sub_1" }));
 
     expect(() => gateway().verifyWebhook(body, signature)).toThrow(BillingEventUnreadableError);
   });
@@ -175,7 +176,10 @@ describe("StripeGateway event normalisation", () => {
       envelope("customer.subscription.deleted", subscription({ status: "canceled" }))
     );
 
-    expect(event).toMatchObject({ type: "subscription.deleted", subscription: { state: "CANCELED" } });
+    expect(event).toMatchObject({
+      type: "subscription.deleted",
+      subscription: { state: "CANCELED" }
+    });
   });
 
   it("reads an invoice's subscription from either API shape", () => {
@@ -187,7 +191,11 @@ describe("StripeGateway event normalisation", () => {
       })
     );
 
-    expect(flat).toMatchObject({ type: "invoice.paid", customerId: "cus_1", subscriptionId: "sub_1" });
+    expect(flat).toMatchObject({
+      type: "invoice.paid",
+      customerId: "cus_1",
+      subscriptionId: "sub_1"
+    });
     expect(nested).toMatchObject({
       type: "invoice.payment_failed",
       customerId: "cus_1",
@@ -283,9 +291,9 @@ describe("StripeGateway.createCheckout", () => {
   it("fails clearly when Stripe returns no URL", async () => {
     const empty = { checkout: { sessions: { create: async () => ({ url: null }) } } };
 
-    await expect(
-      new StripeGateway(SETTINGS, empty as never).createCheckout(input)
-    ).rejects.toThrow(/sin URL/);
+    await expect(new StripeGateway(SETTINGS, empty as never).createCheckout(input)).rejects.toThrow(
+      /sin URL/
+    );
   });
 });
 
@@ -328,7 +336,9 @@ describe("StripeGateway.getSubscription", () => {
           status: "past_due",
           metadata: { clinicId: "clinic-1" },
           items: {
-            data: [{ price: { recurring: { interval: "month" } }, current_period_end: 1_798_000_000 }]
+            data: [
+              { price: { recurring: { interval: "month" } }, current_period_end: 1_798_000_000 }
+            ]
           }
         })
       }

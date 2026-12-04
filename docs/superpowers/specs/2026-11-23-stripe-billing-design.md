@@ -75,16 +75,16 @@ Created in the sandbox `Voone sandbox` (`acct_1Uf1vHEIGOQOH4S1`) on 2026-11-24. 
 
 A new `ClinicBilling` record, one per clinic, kept apart from `Clinic` so billing churn never touches the clinic row:
 
-| Field | Meaning |
-|---|---|
-| `clinicId` | Unique. |
-| `stripeCustomerId`, `stripeSubscriptionId` | Stripe's ids. |
-| `status` | `NONE`, `ACTIVE`, `PAST_DUE`, `CANCELED`. |
-| `interval` | `MONTH` or `YEAR`. |
-| `currentPeriodEnd` | Paid up to this moment. |
-| `pastDueSince` | Set by the first failed renewal charge, cleared by a paid invoice. Grace is 14 days from here. |
-| `billingStartsAt` | Admin-set date for an existing clinic. Null for a clinic that must pay before it goes live. |
-| `lastStripeEventAt` | Orders events, so an old event never overwrites a newer state. |
+| Field                                      | Meaning                                                                                        |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `clinicId`                                 | Unique.                                                                                        |
+| `stripeCustomerId`, `stripeSubscriptionId` | Stripe's ids.                                                                                  |
+| `status`                                   | `NONE`, `ACTIVE`, `PAST_DUE`, `CANCELED`.                                                      |
+| `interval`                                 | `MONTH` or `YEAR`.                                                                             |
+| `currentPeriodEnd`                         | Paid up to this moment.                                                                        |
+| `pastDueSince`                             | Set by the first failed renewal charge, cleared by a paid invoice. Grace is 14 days from here. |
+| `billingStartsAt`                          | Admin-set date for an existing clinic. Null for a clinic that must pay before it goes live.    |
+| `lastStripeEventAt`                        | Orders events, so an old event never overwrites a newer state.                                 |
 
 Plus a `StripeEvent` table (Stripe event id, unique, with received and processed times) so a redelivered webhook is a no-op, and a `BillingInvite` table (hashed token, clinic, expiry, used-at, whether it includes onboarding).
 

@@ -21,7 +21,9 @@ describe("billing tables", () => {
   });
 
   it("allows one billing row per clinic and starts it as NONE", async () => {
-    const clinic = await db.clinic.create({ data: { name: "Billing A", slug: SLUG, addressLine: "Calle 1", pincode: "28001" } });
+    const clinic = await db.clinic.create({
+      data: { name: "Billing A", slug: SLUG, addressLine: "Calle 1", pincode: "28001" }
+    });
     const row = await db.clinicBilling.create({ data: { clinicId: clinic.id } });
 
     expect(row.status).toBe("NONE");

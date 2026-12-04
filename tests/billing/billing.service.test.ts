@@ -102,7 +102,9 @@ describe("createInvite", () => {
   });
 
   it("sends a clinic with a failed payment to the portal instead of starting a second subscription", async () => {
-    await db.clinicBilling.create({ data: { clinicId, status: "PAST_DUE", stripeCustomerId: "cus_svc_pastdue" } });
+    await db.clinicBilling.create({
+      data: { clinicId, status: "PAST_DUE", stripeCustomerId: "cus_svc_pastdue" }
+    });
 
     await expect(service.createInvite(clinicId, { includesOnboarding: false })).rejects.toThrow(
       AlreadyPaidError
@@ -110,7 +112,10 @@ describe("createInvite", () => {
   });
 
   it("cancels the clinic's earlier unused links when a new one is made", async () => {
-    const first = (await service.createInvite(clinicId, { includesOnboarding: false })).url.replace(`${FRONTEND}/pago/`, "");
+    const first = (await service.createInvite(clinicId, { includesOnboarding: false })).url.replace(
+      `${FRONTEND}/pago/`,
+      ""
+    );
 
     await service.createInvite(clinicId, { includesOnboarding: false });
 
@@ -173,7 +178,9 @@ describe("checkoutForInvite", () => {
   it("refuses a clinic that is past due, which has a subscription to fix and not a new one to start", async () => {
     const token = await tokenOf();
 
-    await db.clinicBilling.create({ data: { clinicId, status: "PAST_DUE", stripeCustomerId: "cus_svc_pastdue" } });
+    await db.clinicBilling.create({
+      data: { clinicId, status: "PAST_DUE", stripeCustomerId: "cus_svc_pastdue" }
+    });
 
     await expect(service.checkoutForInvite(token, "MONTH")).rejects.toThrow(AlreadyPaidError);
     expect(gateway.checkouts).toHaveLength(0);
@@ -194,7 +201,9 @@ describe("portalFor", () => {
       data: { clinicId, status: "ACTIVE", stripeCustomerId: "cus_9" }
     });
 
-    await expect(service.portalFor(clinicId)).resolves.toEqual({ url: "https://portal.fake/cus_9" });
+    await expect(service.portalFor(clinicId)).resolves.toEqual({
+      url: "https://portal.fake/cus_9"
+    });
     expect(gateway.portals).toEqual([{ customerId: "cus_9", returnUrl: `${FRONTEND}/dashboard` }]);
   });
 
@@ -242,10 +251,14 @@ describe("setBillingStartsAt", () => {
     const date = new Date(NOW.getTime() + 30 * DAY);
 
     await service.setBillingStartsAt(clinicId, date);
-    expect((await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).billingStartsAt).toEqual(date);
+    expect(
+      (await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).billingStartsAt
+    ).toEqual(date);
 
     await service.setBillingStartsAt(clinicId, null);
-    expect((await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).billingStartsAt).toBeNull();
+    expect(
+      (await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).billingStartsAt
+    ).toBeNull();
   });
 });
 
@@ -264,7 +277,9 @@ describe("PrismaBillingGuard and established clinics", () => {
 
 describe("PrismaBillingGuard", () => {
   it("refuses a first programme until the clinic has paid", async () => {
-    await expect(guard.assertCanPublishFirstProgramme(clinicId)).rejects.toThrow(BillingRequiredError);
+    await expect(guard.assertCanPublishFirstProgramme(clinicId)).rejects.toThrow(
+      BillingRequiredError
+    );
 
     await db.clinicBilling.create({ data: { clinicId, status: "ACTIVE" } });
 

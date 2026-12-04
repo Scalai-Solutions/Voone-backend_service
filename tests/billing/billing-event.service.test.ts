@@ -89,7 +89,9 @@ describe("checkout completed", () => {
 
     await service.apply(checkout({ inviteId: invite.id }));
 
-    expect((await db.billingInvite.findUniqueOrThrow({ where: { id: invite.id } })).usedAt).not.toBeNull();
+    expect(
+      (await db.billingInvite.findUniqueOrThrow({ where: { id: invite.id } })).usedAt
+    ).not.toBeNull();
   });
 
   it("does not make a clinic ACTIVE while Stripe has not settled the subscription", async () => {
@@ -108,10 +110,7 @@ describe("checkout completed", () => {
       type: "subscription.deleted",
       subscription: subscription({ clinicId, state: "CANCELED" })
     });
-    gateway.subscriptions.set(
-      "sub_2",
-      subscription({ id: "sub_2", clinicId, interval: "YEAR" })
-    );
+    gateway.subscriptions.set("sub_2", subscription({ id: "sub_2", clinicId, interval: "YEAR" }));
 
     await service.apply(checkout({ createdAt: at(20), subscriptionId: "sub_2" }));
 
@@ -189,7 +188,10 @@ describe("idempotence and ordering", () => {
     const watching = new BillingEventService(db, gateway, (m) => warnings.push(m));
 
     await watching.apply(checkout());
-    gateway.subscriptions.set("sub_2", subscription({ id: "sub_2", customerId: "cus_2", clinicId }));
+    gateway.subscriptions.set(
+      "sub_2",
+      subscription({ id: "sub_2", customerId: "cus_2", clinicId })
+    );
 
     const result = await watching.apply(
       checkout({ createdAt: at(10), customerId: "cus_2", subscriptionId: "sub_2" })

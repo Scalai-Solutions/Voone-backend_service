@@ -53,8 +53,16 @@ describe("billingAccess", () => {
   });
 
   it("counts the grace from the paid-up date when the start of trouble was not recorded", () => {
-    const recent = billingAccess(snap({ status: "PAST_DUE", currentPeriodEnd: ago(2 * DAY) }), NOW, LIVE);
-    const old = billingAccess(snap({ status: "PAST_DUE", currentPeriodEnd: ago(20 * DAY) }), NOW, LIVE);
+    const recent = billingAccess(
+      snap({ status: "PAST_DUE", currentPeriodEnd: ago(2 * DAY) }),
+      NOW,
+      LIVE
+    );
+    const old = billingAccess(
+      snap({ status: "PAST_DUE", currentPeriodEnd: ago(20 * DAY) }),
+      NOW,
+      LIVE
+    );
 
     expect(recent.allowed).toBe(true);
     expect(recent.banner.kind).toBe("payment_failed");
@@ -103,7 +111,10 @@ describe("billingAccess", () => {
 
       expect(result).toEqual({
         allowed: true,
-        banner: { kind: "payment_required", accessUntil: new Date(start.getTime() + GRACE_DAYS * DAY) }
+        banner: {
+          kind: "payment_required",
+          accessUntil: new Date(start.getTime() + GRACE_DAYS * DAY)
+        }
       });
     });
 

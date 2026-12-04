@@ -198,15 +198,24 @@ const envSchema = z.object({
   ),
   STRIPE_WEBHOOK_SECRET: z.preprocess(
     blankIsUnset,
-    z.string().regex(/^whsec_/, "STRIPE_WEBHOOK_SECRET must start with whsec_").optional()
+    z
+      .string()
+      .regex(/^whsec_/, "STRIPE_WEBHOOK_SECRET must start with whsec_")
+      .optional()
   ),
   STRIPE_PRICE_MONTHLY: z.preprocess(
     blankIsUnset,
-    z.string().regex(/^price_/, "STRIPE_PRICE_MONTHLY must be a price id").optional()
+    z
+      .string()
+      .regex(/^price_/, "STRIPE_PRICE_MONTHLY must be a price id")
+      .optional()
   ),
   STRIPE_PRICE_YEARLY: z.preprocess(
     blankIsUnset,
-    z.string().regex(/^price_/, "STRIPE_PRICE_YEARLY must be a price id").optional()
+    z
+      .string()
+      .regex(/^price_/, "STRIPE_PRICE_YEARLY must be a price id")
+      .optional()
   ),
   // The fixed 21% IVA tax rate applied to every subscription.
   STRIPE_TAX_RATE_ES_21: z.preprocess(
@@ -217,7 +226,10 @@ const envSchema = z.object({
   // it Stripe uses the account's default configuration.
   STRIPE_PORTAL_CONFIGURATION: z.preprocess(
     blankIsUnset,
-    z.string().regex(/^bpc_/, "STRIPE_PORTAL_CONFIGURATION must be a portal configuration id").optional()
+    z
+      .string()
+      .regex(/^bpc_/, "STRIPE_PORTAL_CONFIGURATION must be a portal configuration id")
+      .optional()
   ),
 
   SENDGRID_API_KEY: z.string().min(1).optional(),

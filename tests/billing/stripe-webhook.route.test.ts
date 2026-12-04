@@ -46,7 +46,9 @@ const api: StripeApi = {
         customer: "cus_hook",
         status: "active",
         metadata: { clinicId },
-        items: { data: [{ price: { recurring: { interval: "year" } }, current_period_end: 1_800_000_000 }] }
+        items: {
+          data: [{ price: { recurring: { interval: "year" } }, current_period_end: 1_800_000_000 }]
+        }
       };
     }
   }
@@ -56,7 +58,13 @@ const start = async (): Promise<string> => {
   const gateway = new StripeGateway(SETTINGS, api);
   const app = express();
 
-  app.use("/api/v1/webhooks/stripe", createStripeWebhookRouter({ gateway, events: new BillingEventService(db, gateway, () => undefined) }));
+  app.use(
+    "/api/v1/webhooks/stripe",
+    createStripeWebhookRouter({
+      gateway,
+      events: new BillingEventService(db, gateway, () => undefined)
+    })
+  );
   app.use(express.json());
   app.use(errorHandler);
 
@@ -75,21 +83,39 @@ const event = (type: string, object: object, id = `evt_${PREFIX}_${++eventNumber
   data: { object }
 });
 
-const post = async (url: string, payload: object, signWith = SETTINGS.webhookSecret, signed = true) => {
+const post = async (
+  url: string,
+  payload: object,
+  signWith = SETTINGS.webhookSecret,
+  signed = true
+) => {
   const body = JSON.stringify(payload);
   const headers: Record<string, string> = { "content-type": "application/json" };
 
-  if (signed) headers["stripe-signature"] = stripe.webhooks.generateTestHeaderString({ payload: body, secret: signWith });
+  if (signed)
+    headers["stripe-signature"] = stripe.webhooks.generateTestHeaderString({
+      payload: body,
+      secret: signWith
+    });
 
   const response = await fetch(url, { method: "POST", headers, body });
 
-  return { status: response.status, body: (await response.json().catch(() => null)) as Record<string, unknown> | null };
+  return {
+    status: response.status,
+    body: (await response.json().catch(() => null)) as Record<string, unknown> | null
+  };
 };
 
 const checkoutCompleted = (id?: string) =>
   event(
     "checkout.session.completed",
-    { mode: "subscription", client_reference_id: clinicId, metadata: { clinicId }, customer: "cus_hook", subscription: "sub_hook" },
+    {
+      mode: "subscription",
+      client_reference_id: clinicId,
+      metadata: { clinicId },
+      customer: "cus_hook",
+      subscription: "sub_hook"
+    },
     id
   );
 
@@ -141,7 +167,9 @@ describe("POST /webhooks/stripe", () => {
     await db.clinicBilling.update({ where: { clinicId }, data: { interval: "MONTH" } });
 
     expect((await post(url, payload)).status).toBe(200);
-    expect((await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).interval).toBe("MONTH");
+    expect((await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).interval).toBe(
+      "MONTH"
+    );
   });
 
   it("refuses a signature made with another secret and changes nothing", async () => {
@@ -167,7 +195,9 @@ describe("POST /webhooks/stripe", () => {
 
     retrieveFails = false;
     expect((await post(url, payload)).status).toBe(200);
-    expect(await db.clinicBilling.findUnique({ where: { clinicId } })).toMatchObject({ status: "ACTIVE" });
+    expect(await db.clinicBilling.findUnique({ where: { clinicId } })).toMatchObject({
+      status: "ACTIVE"
+    });
   });
 
   it("acknowledges an event it cannot read, so Stripe does not retry it for days", async () => {

@@ -76,7 +76,10 @@ const call = async (
     body: body === undefined ? undefined : JSON.stringify(body)
   });
 
-  return { status: response.status, body: (await response.json().catch(() => null)) as Record<string, unknown> };
+  return {
+    status: response.status,
+    body: (await response.json().catch(() => null)) as Record<string, unknown>
+  };
 };
 
 beforeAll(clean);
@@ -104,9 +107,15 @@ afterEach(async () => {
 describe("POST /admin/clinics/:clinicId/billing/invites", () => {
   it("lets a Voone admin create a payment link", async () => {
     const base = await start();
-    const { status, body } = await call(base, "POST", `/admin/clinics/${clinicId}/billing/invites`, ADMIN, {
-      includesOnboarding: true
-    });
+    const { status, body } = await call(
+      base,
+      "POST",
+      `/admin/clinics/${clinicId}/billing/invites`,
+      ADMIN,
+      {
+        includesOnboarding: true
+      }
+    );
 
     expect(status).toBe(201);
     expect(String(body.url)).toMatch(new RegExp(`^${FRONTEND}/pago/`));
@@ -123,7 +132,13 @@ describe("POST /admin/clinics/:clinicId/billing/invites", () => {
     ["no role at all", {}]
   ])("refuses %s", async (_label, headers) => {
     const base = await start();
-    const { status } = await call(base, "POST", `/admin/clinics/${clinicId}/billing/invites`, headers, {});
+    const { status } = await call(
+      base,
+      "POST",
+      `/admin/clinics/${clinicId}/billing/invites`,
+      headers,
+      {}
+    );
 
     expect(status).toBe(403);
     expect(await db.billingInvite.count({ where: { clinicId } })).toBe(0);
@@ -132,7 +147,9 @@ describe("POST /admin/clinics/:clinicId/billing/invites", () => {
   it("answers 404 for a clinic that does not exist", async () => {
     const base = await start();
 
-    expect((await call(base, "POST", "/admin/clinics/nope/billing/invites", ADMIN, {})).status).toBe(404);
+    expect(
+      (await call(base, "POST", "/admin/clinics/nope/billing/invites", ADMIN, {})).status
+    ).toBe(404);
   });
 
   it("answers 409 for a clinic that already pays", async () => {
@@ -151,29 +168,53 @@ describe("PATCH /admin/clinics/:clinicId/billing", () => {
     const date = new Date(Date.now() + 30 * DAY).toISOString();
 
     expect(
-      (await call(base, "PATCH", `/admin/clinics/${clinicId}/billing`, ADMIN, { billingStartsAt: date })).status
+      (
+        await call(base, "PATCH", `/admin/clinics/${clinicId}/billing`, ADMIN, {
+          billingStartsAt: date
+        })
+      ).status
     ).toBe(200);
-    expect((await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).billingStartsAt).toEqual(new Date(date));
+    expect(
+      (await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).billingStartsAt
+    ).toEqual(new Date(date));
 
-    await call(base, "PATCH", `/admin/clinics/${clinicId}/billing`, ADMIN, { billingStartsAt: null });
-    expect((await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).billingStartsAt).toBeNull();
+    await call(base, "PATCH", `/admin/clinics/${clinicId}/billing`, ADMIN, {
+      billingStartsAt: null
+    });
+    expect(
+      (await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).billingStartsAt
+    ).toBeNull();
   });
 
   it("refuses a non-admin and a malformed date", async () => {
     const base = await start();
 
     expect(
-      (await call(base, "PATCH", `/admin/clinics/${clinicId}/billing`, OWNER, { billingStartsAt: null })).status
+      (
+        await call(base, "PATCH", `/admin/clinics/${clinicId}/billing`, OWNER, {
+          billingStartsAt: null
+        })
+      ).status
     ).toBe(403);
     expect(
-      (await call(base, "PATCH", `/admin/clinics/${clinicId}/billing`, ADMIN, { billingStartsAt: "mañana" })).status
+      (
+        await call(base, "PATCH", `/admin/clinics/${clinicId}/billing`, ADMIN, {
+          billingStartsAt: "mañana"
+        })
+      ).status
     ).toBe(422);
   });
 });
 
 describe("GET /billing/invites/:token", () => {
   const link = async (base: string) => {
-    const created = await call(base, "POST", `/admin/clinics/${clinicId}/billing/invites`, ADMIN, {});
+    const created = await call(
+      base,
+      "POST",
+      `/admin/clinics/${clinicId}/billing/invites`,
+      ADMIN,
+      {}
+    );
 
     return String(created.body.url).replace(`${FRONTEND}/pago/`, "");
   };
@@ -249,7 +290,9 @@ describe("GET /admin/clinics/:clinicId/billing", () => {
   it("says nothing is due when billing is off", async () => {
     const base = await start({ billingOn: false });
 
-    expect((await call(base, "GET", `/admin/clinics/${clinicId}/billing`, ADMIN)).body).toMatchObject({
+    expect(
+      (await call(base, "GET", `/admin/clinics/${clinicId}/billing`, ADMIN)).body
+    ).toMatchObject({
       enabled: false,
       allowed: true
     });
@@ -259,7 +302,12 @@ describe("GET /admin/clinics/:clinicId/billing", () => {
 describe("GET /clinics/:slug/billing", () => {
   it("reports status and banner for the dashboard", async () => {
     await db.clinicBilling.create({
-      data: { clinicId, status: "ACTIVE", interval: "YEAR", currentPeriodEnd: new Date("2027-12-01T00:00:00.000Z") }
+      data: {
+        clinicId,
+        status: "ACTIVE",
+        interval: "YEAR",
+        currentPeriodEnd: new Date("2027-12-01T00:00:00.000Z")
+      }
     });
     const base = await start();
     const { status, body } = await call(base, "GET", `/clinics/${slug}/billing`);
@@ -288,7 +336,9 @@ describe("GET /clinics/:slug/billing", () => {
 
 describe("POST /clinics/:slug/billing/portal", () => {
   it("opens the portal for the owner", async () => {
-    await db.clinicBilling.create({ data: { clinicId, status: "ACTIVE", stripeCustomerId: "cus_7" } });
+    await db.clinicBilling.create({
+      data: { clinicId, status: "ACTIVE", stripeCustomerId: "cus_7" }
+    });
     const base = await start();
 
     expect(await call(base, "POST", `/clinics/${slug}/billing/portal`, OWNER)).toMatchObject({
@@ -302,7 +352,9 @@ describe("POST /clinics/:slug/billing/portal", () => {
     ["an admin", { "x-voone-role": "voone_admin" }],
     ["no role", {}]
   ])("refuses %s", async (_label, headers) => {
-    await db.clinicBilling.create({ data: { clinicId, status: "ACTIVE", stripeCustomerId: "cus_7" } });
+    await db.clinicBilling.create({
+      data: { clinicId, status: "ACTIVE", stripeCustomerId: "cus_7" }
+    });
     const base = await start();
 
     expect((await call(base, "POST", `/clinics/${slug}/billing/portal`, headers)).status).toBe(403);
@@ -320,7 +372,9 @@ describe("billing off", () => {
   it("answers 503 on every route that needs Stripe", async () => {
     const base = await start({ billingOn: false });
 
-    expect((await call(base, "POST", `/admin/clinics/${clinicId}/billing/invites`, ADMIN, {})).status).toBe(503);
+    expect(
+      (await call(base, "POST", `/admin/clinics/${clinicId}/billing/invites`, ADMIN, {})).status
+    ).toBe(503);
     expect((await call(base, "GET", "/billing/invites/x")).status).toBe(503);
     expect((await call(base, "POST", `/clinics/${slug}/billing/portal`, OWNER)).status).toBe(503);
   });
@@ -332,8 +386,13 @@ describe("the staff key", () => {
 
     expect((await call(base, "GET", `/clinics/${slug}/billing`)).status).toBe(403);
     expect((await call(base, "POST", `/clinics/${slug}/billing/portal`, OWNER)).status).toBe(403);
-    expect((await call(base, "POST", `/admin/clinics/${clinicId}/billing/invites`, ADMIN, {})).status).toBe(403);
+    expect(
+      (await call(base, "POST", `/admin/clinics/${clinicId}/billing/invites`, ADMIN, {})).status
+    ).toBe(403);
     expect((await call(base, "GET", "/billing/invites/x")).status).toBe(404);
-    expect((await call(base, "GET", `/clinics/${slug}/billing`, { "x-voone-staff-key": "secret" })).status).toBe(200);
+    expect(
+      (await call(base, "GET", `/clinics/${slug}/billing`, { "x-voone-staff-key": "secret" }))
+        .status
+    ).toBe(200);
   });
 });

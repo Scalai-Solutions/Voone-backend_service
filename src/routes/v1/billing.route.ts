@@ -5,7 +5,10 @@ import { asyncHandler } from "../../common/middleware/async-handler";
 import { createFixedWindowLimiter } from "../../common/middleware/rate-limit";
 import { createRequireStaffKeyInProduction } from "../../common/middleware/staff-key";
 import { config } from "../../config/env";
-import { BillingForbiddenError, BillingNotConfiguredError } from "../../modules/billing/billing.errors";
+import {
+  BillingForbiddenError,
+  BillingNotConfiguredError
+} from "../../modules/billing/billing.errors";
 import type { PrismaBillingGuard } from "../../modules/billing/billing.guard";
 import type { BillingService } from "../../modules/billing/billing.service";
 
@@ -33,7 +36,9 @@ const requireAdmin = (req: Request): void => {
 /** The customer portal can change the card and cancel, so it is for the clinic's owner only. */
 const requireOwner = (req: Request): void => {
   if (roleHeader(req, "x-voone-role") !== "OWNER") {
-    throw new BillingForbiddenError("Solo la persona propietaria del centro puede gestionar la facturación.");
+    throw new BillingForbiddenError(
+      "Solo la persona propietaria del centro puede gestionar la facturación."
+    );
   }
 };
 

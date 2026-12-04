@@ -3,7 +3,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { GRACE_DAYS } from "../../src/modules/billing/billing-access";
 import { BillingRequiredError } from "../../src/modules/billing/billing.errors";
-import { OPERATE_REFUSAL, PUBLISH_REFUSAL, PrismaBillingGuard } from "../../src/modules/billing/billing.guard";
+import {
+  OPERATE_REFUSAL,
+  PUBLISH_REFUSAL,
+  PrismaBillingGuard
+} from "../../src/modules/billing/billing.guard";
 import { membershipSignupSchema } from "../../src/modules/members/membership.schema";
 import { signUpMember } from "../../src/modules/members/membership.service";
 import { PrismaCatalogRepository } from "../../src/modules/onboarding/catalog.repository";
@@ -53,7 +57,10 @@ const visits = new VisitService(db, points, () => NOW, undefined, guard);
 let clinic: Clinic;
 
 const wipe = async () => {
-  const clinics = await db.clinic.findMany({ where: { slug: { startsWith: PREFIX } }, select: { id: true } });
+  const clinics = await db.clinic.findMany({
+    where: { slug: { startsWith: PREFIX } },
+    select: { id: true }
+  });
   const ids = clinics.map((c) => c.id);
 
   await db.memberSaving.deleteMany({ where: { clinicId: { in: ids } } });
@@ -246,7 +253,9 @@ describe("signing up a member", () => {
   it("works for a paid clinic", async () => {
     await db.clinicBilling.create({ data: { clinicId: clinic.id, status: "ACTIVE" } });
 
-    await expect(signUpMember(db, clinic, input(), "staff_entry", NOW, guard)).resolves.toMatchObject({
+    await expect(
+      signUpMember(db, clinic, input(), "staff_entry", NOW, guard)
+    ).resolves.toMatchObject({
       created: true
     });
   });
@@ -256,7 +265,9 @@ describe("signing up a member", () => {
     await signUpMember(db, clinic, input(), "staff_entry", NOW, guard);
     await db.clinicBilling.update({ where: { clinicId: clinic.id }, data: { status: "CANCELED" } });
 
-    await expect(signUpMember(db, clinic, input(), "staff_entry", NOW, guard)).resolves.toMatchObject({
+    await expect(
+      signUpMember(db, clinic, input(), "staff_entry", NOW, guard)
+    ).resolves.toMatchObject({
       created: false
     });
     await expect(

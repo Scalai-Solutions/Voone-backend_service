@@ -59,7 +59,9 @@ export class BillingEventService {
         : null;
 
       if (!clinic) {
-        this.warn(`Billing event ${event.id} (${event.type}) matches no clinic; stored and ignored.`);
+        this.warn(
+          `Billing event ${event.id} (${event.type}) matches no clinic; stored and ignored.`
+        );
 
         return "unmatched";
       }
@@ -145,7 +147,8 @@ export class BillingEventService {
   ): Promise<string | undefined> {
     if (event.type === "checkout.completed") return event.clinicId;
 
-    const customerId = snapshot?.customerId ?? ("customerId" in event ? event.customerId : undefined);
+    const customerId =
+      snapshot?.customerId ?? ("customerId" in event ? event.customerId : undefined);
     const byCustomer = customerId
       ? await tx.clinicBilling.findUnique({
           where: { stripeCustomerId: customerId },

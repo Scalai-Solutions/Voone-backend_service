@@ -15,9 +15,15 @@ import type {
 export interface StripeApi {
   checkout: {
     // Typed with Stripe's own params, so a parameter the SDK drops fails the build, not a payment.
-    sessions: { create(params: Stripe.Checkout.SessionCreateParams): Promise<{ url: string | null }> };
+    sessions: {
+      create(params: Stripe.Checkout.SessionCreateParams): Promise<{ url: string | null }>;
+    };
   };
-  billingPortal: { sessions: { create(params: Stripe.BillingPortal.SessionCreateParams): Promise<{ url: string }> } };
+  billingPortal: {
+    sessions: {
+      create(params: Stripe.BillingPortal.SessionCreateParams): Promise<{ url: string }>;
+    };
+  };
   subscriptions: { retrieve(id: string): Promise<unknown> };
 }
 
