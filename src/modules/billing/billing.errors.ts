@@ -67,3 +67,10 @@ export class NoSubscriptionError extends AppError {
     });
   }
 }
+
+/** The caller's role may not do this. Billing writes are for Voone admins; the portal is for owners. */
+export class BillingForbiddenError extends AppError {
+  constructor(message = "No tienes permiso para gestionar la facturación.") {
+    super(message, { statusCode: 403, code: "BILLING_FORBIDDEN", expose: true });
+  }
+}
