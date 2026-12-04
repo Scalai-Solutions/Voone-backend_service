@@ -31,7 +31,7 @@ const checkout = (over: Partial<Extract<BillingEvent, { type: "checkout.complete
 const invoice = (
   type: "invoice.paid" | "invoice.payment_failed",
   minutes: number,
-  over: Partial<Extract<BillingEvent, { type: "invoice.paid" }>> = {}
+  over: Partial<Extract<BillingEvent, { type: "invoice.paid" | "invoice.payment_failed" }>> = {}
 ) =>
   ({
     id: newEventId(),
