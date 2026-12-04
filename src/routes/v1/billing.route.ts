@@ -43,6 +43,17 @@ const intervalSchema = z
   .default("month")
   .transform((value) => (value === "year" ? ("YEAR" as const) : ("MONTH" as const)));
 
+/** What the status routes say when billing is off: nothing is due and nothing is enforced. */
+const BILLING_OFF = {
+  enabled: false,
+  status: "NONE",
+  interval: null,
+  currentPeriodEnd: null,
+  billingStartsAt: null,
+  allowed: true,
+  banner: { kind: "none" }
+} as const;
+
 const inviteBody = z.object({ includesOnboarding: z.boolean().default(false) });
 const startBody = z.object({ billingStartsAt: z.string().datetime().nullable() });
 
@@ -91,6 +102,28 @@ export const createBillingRouter = (deps: BillingRouterDeps): Router => {
       }
 
       res.status(201).json(await service.createInvite(req.params.clinicId, body.data));
+    })
+  );
+
+  // By clinic id and not by slug, because the slug routes 404 a clinic that is not active yet and
+  // the whole point is to take payment before it is.
+  router.get(
+    "/admin/clinics/:clinicId/billing",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      requireAdmin(req);
+
+      if (!(await deps.clinicExists(req.params.clinicId))) {
+        res.status(404).json({ code: "CLINIC_NOT_FOUND", message: "Not found" });
+
+        return;
+      }
+
+      res.json(
+        deps.service
+          ? { enabled: true, ...(await deps.service.statusFor(req.params.clinicId)) }
+          : BILLING_OFF
+      );
     })
   );
 
@@ -150,15 +183,7 @@ export const createBillingRouter = (deps: BillingRouterDeps): Router => {
 
       // Off means nothing is enforced, so there is nothing to show.
       if (!deps.service) {
-        res.json({
-          enabled: false,
-          status: "NONE",
-          interval: null,
-          currentPeriodEnd: null,
-          billingStartsAt: null,
-          allowed: true,
-          banner: { kind: "none" }
-        });
+        res.json(BILLING_OFF);
 
         return;
       }

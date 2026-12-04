@@ -226,6 +226,34 @@ describe("GET /billing/invites/:token", () => {
   });
 });
 
+describe("GET /admin/clinics/:clinicId/billing", () => {
+  it("shows an admin a clinic's billing even before the clinic is active", async () => {
+    await db.clinic.update({ where: { id: clinicId }, data: { isActive: false } });
+    await db.clinicBilling.create({ data: { clinicId, status: "PAST_DUE", interval: "MONTH" } });
+    const base = await start();
+    const { status, body } = await call(base, "GET", `/admin/clinics/${clinicId}/billing`, ADMIN);
+
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ enabled: true, status: "PAST_DUE", interval: "MONTH" });
+  });
+
+  it("refuses anyone who is not a Voone admin, and answers 404 for an unknown clinic", async () => {
+    const base = await start();
+
+    expect((await call(base, "GET", `/admin/clinics/${clinicId}/billing`, OWNER)).status).toBe(403);
+    expect((await call(base, "GET", "/admin/clinics/nope/billing", ADMIN)).status).toBe(404);
+  });
+
+  it("says nothing is due when billing is off", async () => {
+    const base = await start({ billingOn: false });
+
+    expect((await call(base, "GET", `/admin/clinics/${clinicId}/billing`, ADMIN)).body).toMatchObject({
+      enabled: false,
+      allowed: true
+    });
+  });
+});
+
 describe("GET /clinics/:slug/billing", () => {
   it("reports status and banner for the dashboard", async () => {
     await db.clinicBilling.create({
