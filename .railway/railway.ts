@@ -101,6 +101,32 @@ export default defineRailway(() => {
       // programme. Declared here because this file deletes any variable it does not name.
       ONBOARDING_GENERATOR: "v1",
 
+      // --- Email (SendGrid) ---
+      // Environment-specific, and the key is a secret, so preserved. Left undeclared, an apply
+      // deletes them and password-setup, ticket and member-pass mail stops sending without an error.
+      SENDGRID_API_KEY: preserve(),
+      SENDGRID_FROM_EMAIL: preserve(),
+      // Where Voone's own change-request mail goes. Unset, those mails are skipped.
+      VOONE_SUPPORT_EMAIL: preserve(),
+
+      // --- Image hosting (Bunny) ---
+      // The access key is a secret. Unset, clinic and card image uploads stop working.
+      BUNNY_STORAGE_ZONE: preserve(),
+      BUNNY_STORAGE_ACCESS_KEY: preserve(),
+      BUNNY_PUBLIC_BASE_URL: preserve(),
+
+      // --- Notification scheduler ---
+      // The deprecated names from before the central dispatcher. src/config/env.ts still reads
+      // them as aliases of NOTIFICATION_DISPATCH_* (which win when both are set), and production
+      // sets these, so they are preserved as they are.
+      BIRTHDAY_NOTIFICATION_CRON_ENABLED: preserve(),
+      BIRTHDAY_NOTIFICATION_TIME_ZONE: preserve(),
+      BIRTHDAY_NOTIFICATION_HOUR: preserve(),
+      BIRTHDAY_NOTIFICATION_MINUTE: preserve(),
+      // Not read by any code: obsolete. Preserved only so this declaration changes nothing in
+      // production; delete it from Railway, and then from here, when convenient.
+      BIRTHDAY_NOTIFICATION_FREQUENCY_MINUTES: preserve(),
+
       // Environment-specific, so preserved rather than pinned here.
       FRONTEND_URL: preserve(),
       // Not a secret and not environment-specific: src/config/env.ts requires it at import,
