@@ -202,6 +202,16 @@ export const createNotificationsRouter = (deps: NotificationsRouterDeps): Router
     })
   );
 
+  // Whether the dashboard menu shows Opiniones: read only, so opening the dashboard never
+  // creates a settings row.
+  router.get(
+    "/clinics/:clinicId/review-feedback/status",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      res.json(await deps.notifications.reviewFeedbackStatus(req.params.clinicId, actorFrom(req)));
+    })
+  );
+
   router.get(
     "/notification-automations/catalog",
     requireStaff,

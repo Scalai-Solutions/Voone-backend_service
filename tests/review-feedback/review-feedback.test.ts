@@ -272,6 +272,39 @@ describe("ReviewFeedbackService", () => {
   });
 });
 
+describe("ReviewFeedbackService.status (the Opiniones menu entry)", () => {
+  const statusFor = (row: Record<string, unknown> | null) => {
+    const writes: string[] = [];
+    const prisma = {
+      clinicNotificationSettings: {
+        findUnique: async () => row,
+        upsert: async () => (writes.push("upsert"), row),
+        create: async () => (writes.push("create"), row)
+      }
+    };
+
+    return { service: new ReviewFeedbackService(prisma as never), writes };
+  };
+
+  it("shows it while the page is on, and keeps it once the page was switched off", async () => {
+    expect(
+      await statusFor({ ratingPageEnabled: true, ratingPageEnabledAt: now }).service.status("c1")
+    ).toEqual({ ratingPageEnabled: true, everEnabled: true });
+    expect(
+      await statusFor({ ratingPageEnabled: false, ratingPageEnabledAt: now }).service.status("c1")
+    ).toEqual({ ratingPageEnabled: false, everEnabled: true });
+  });
+
+  it("hides it for a clinic that never switched the page on, and never creates its settings", async () => {
+    for (const row of [null, { ratingPageEnabled: false, ratingPageEnabledAt: null }]) {
+      const { service, writes } = statusFor(row);
+
+      expect(await service.status("c1")).toEqual({ ratingPageEnabled: false, everEnabled: false });
+      expect(writes).toEqual([]);
+    }
+  });
+});
+
 /** The real router and error handler in front of a recording stand-in for the service. */
 const serve = async (
   method: "GET" | "POST",

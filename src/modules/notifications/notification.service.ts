@@ -1091,6 +1091,13 @@ export class NotificationService {
     return this.reviewFeedback.listRated(clinicId, cursor);
   }
 
+  /** Whether the dashboard shows Opiniones. Same guard as the list; never writes. */
+  async reviewFeedbackStatus(clinicId: string, actor: NotificationActor) {
+    this.assertReader(actor, clinicId);
+
+    return this.reviewFeedback.status(clinicId);
+  }
+
   async get(notificationId: string, actor: NotificationActor) {
     const notification = await this.findNotification(notificationId);
 

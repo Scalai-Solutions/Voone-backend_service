@@ -29,6 +29,14 @@ export interface RatedFeedbackItem {
 
 export const FEEDBACK_PAGE_SIZE = 25;
 
+/** Whether the clinic's Opiniones page has a reason to be in its menu. */
+export interface ReviewFeedbackStatus {
+  /** The rating page is on now. */
+  ratingPageEnabled: boolean;
+  /** It is on, or was at some point: its ratings stay reachable after it is switched off. */
+  everEnabled: boolean;
+}
+
 /**
  * The review request's rating page behind its public link, and the clinic's list of what came
  * back. Every public call looks the link up the same way: an unknown token, or one whose clinic
@@ -89,6 +97,23 @@ export class ReviewFeedbackService {
           where: { id, formClickedAt: null },
           data: { formClickedAt: now }
         }));
+  }
+
+  /**
+   * Read only, unlike the settings read: a clinic without a settings row must not get one just
+   * because its dashboard was opened (the admin automation report counts those as on defaults).
+   */
+  async status(clinicId: string): Promise<ReviewFeedbackStatus> {
+    const settings = await this.prisma.clinicNotificationSettings.findUnique({
+      where: { clinicId },
+      select: { ratingPageEnabled: true, ratingPageEnabledAt: true }
+    });
+    const ratingPageEnabled = settings?.ratingPageEnabled ?? false;
+
+    return {
+      ratingPageEnabled,
+      everEnabled: ratingPageEnabled || Boolean(settings?.ratingPageEnabledAt)
+    };
   }
 
   /** The clinic's ratings, newest first. Links never opened or never rated are not listed. */

@@ -150,6 +150,8 @@ An opt-in mode of `REVIEW_REQUEST`. It is off for every clinic until it is switc
 
 **Staff list (Opiniones).** `GET /api/v1/clinics/:clinicId/review-feedback?cursor=uuid` returns the rated links, newest first, as `{ "items": [...], "nextCursor": "uuid-or-null" }`. Each item has the member's name, the visit date, the stars, the rating date, `googleClicked` and `formClicked`.
 
+`GET /api/v1/clinics/:clinicId/review-feedback/status` returns `{ "ratingPageEnabled": boolean, "everEnabled": boolean }`, for the dashboard menu: Opiniones shows once the page was ever switched on. It only reads, so a clinic without a settings row does not get one.
+
 ## Geo Locations
 
 `GET /api/v1/clinics/:clinicId/geo-locations`
