@@ -14,6 +14,7 @@ import {
 } from "../../modules/points/prisma-points-ledger.repository";
 import { PointsService } from "../../modules/points/points.service";
 import { sharedNotificationService } from "../../modules/notifications/notification.composition";
+import { ReviewFeedbackService } from "../../modules/review-feedback/review-feedback.service";
 import { buildWalletSyncQueue } from "../../wallet/wallet.composition";
 import { buildImageStorage } from "../../modules/media/image-storage";
 import { createBonosRouter } from "./bonos.route";
@@ -82,6 +83,7 @@ import { clinicsRouter } from "./clinics.route";
 import { healthRouter } from "./health.route";
 import { membersRouter } from "./members.route";
 import { createNotificationsRouter } from "./notifications.route";
+import { createReviewFeedbackRouter } from "./review-feedback.route";
 import { AudienceService } from "../../modules/notifications/audience.service";
 import { templatesRouter } from "./templates.route";
 import { walletTestRouter } from "./wallet-test.route";
@@ -99,6 +101,8 @@ v1Router.use(
 v1Router.use(clinicUsersRouter);
 v1Router.use(clinicsRouter);
 v1Router.use(membersRouter);
+// The review request's public rating page (/opina/<token>): no login, the link is the key.
+v1Router.use(createReviewFeedbackRouter({ feedback: new ReviewFeedbackService(prisma) }));
 v1Router.use(templatesRouter);
 v1Router.use(
   createNotificationsRouter({

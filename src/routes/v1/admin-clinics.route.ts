@@ -924,6 +924,9 @@ adminClinicsRouter.delete(
         // Rewards reference PaidVisit (redeemedVisitId) and OnboardingProgram, so they go first.
         await tx.memberReward.deleteMany({ where: { clinicId: clinic.id } });
         await tx.memberSaving.deleteMany({ where: { clinicId: clinic.id } });
+        // Cascades on Clinic and Member and points at PaidVisit; deleted explicitly so this list
+        // is the whole story.
+        await tx.reviewFeedback.deleteMany({ where: { clinicId: clinic.id } });
         await tx.paidVisit.deleteMany({ where: { clinicId: clinic.id } });
         await tx.referral.deleteMany({ where: { clinicId: clinic.id } });
         await tx.pointsTransaction.deleteMany({ where: { clinicId: clinic.id } });

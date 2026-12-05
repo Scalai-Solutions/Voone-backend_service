@@ -113,6 +113,43 @@ The thresholds each event accepts, with their ranges and defaults, come from the
 
 A key the event does not have, or a value out of range, is refused. GET always returns every key the event has (the stored value, or the default).
 
+## Review Rating Page
+
+An opt-in mode of `REVIEW_REQUEST`. It is off for every clinic until it is switched on. While it is off, the request is the original one: sent once per member, from `minVisits`, linking straight to `googleReviewUrl`.
+
+```json
+{
+  "ratingPageEnabled": true,
+  "ratingEveryVisits": 3,
+  "googleFormUrl": "https://forms.gle/…",
+  "automations": { "REVIEW_REQUEST": { "body": "… {feedback_link}" } }
+}
+```
+
+**When it is sent.** With the page on, the request goes out after every `ratingEveryVisits` visits (1–20, default 3), counting the member's non-voided visits. It stops for good once the member rates.
+
+**The link.** `{feedback_link}` is the member's own link to `<FRONTEND_URL>/opina/<token>`.
+
+**Where the stars lead.** 4–5 stars go on to `googleReviewUrl`. 1–3 stars go on to `googleFormUrl`, and also keep a link to Google, because Google's policy forbids asking only satisfied clients.
+
+**What a save must satisfy.** A save that touches the page or the review copy is refused unless:
+
+- with the page on, `googleFormUrl` is set;
+- with the page on, the body contains `{feedback_link}`, and the longest likely Apple card line still shows the whole link;
+- with the page off, the copy does not contain `{feedback_link}`.
+
+`GET /api/v1/notification-automations/catalog` carries the page's copy and its `everyVisits` range under `REVIEW_REQUEST.ratingPage`.
+
+**Public endpoints** (no login; the token is the key):
+
+| Endpoint                                            | Notes                                                                                                                          |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/v1/review-feedback/:token`                | Returns the clinic's name, logo and colour, plus the outcome once rated.                                                       |
+| `POST /api/v1/review-feedback/:token/rating`        | Body `{ "rating": 1-5 }`. Saves the stars and answers `{ rating, destination: "GOOGLE" \| "FORM" \| "NONE", url, googleUrl }`. |
+| `POST /api/v1/review-feedback/:token/click/:target` | `target` is `google` or `form`; takes no body. Records, the first time only, that the page sent the customer there.            |
+
+**Staff list (Opiniones).** `GET /api/v1/clinics/:clinicId/review-feedback?cursor=uuid` returns the rated links, newest first, as `{ "items": [...], "nextCursor": "uuid-or-null" }`. Each item has the member's name, the visit date, the stars, the rating date, `googleClicked` and `formClicked`.
+
 ## Geo Locations
 
 `GET /api/v1/clinics/:clinicId/geo-locations`

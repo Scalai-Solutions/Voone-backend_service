@@ -85,6 +85,7 @@ model Clinic {
   memberSavings         MemberSaving[]
   billing               ClinicBilling?
   billingInvites        BillingInvite[]
+  reviewFeedback        ReviewFeedback[]
 }
 
 model User {
@@ -332,6 +333,7 @@ model Member {
   notificationDeliveries NotificationDelivery[]
   walletMessage          MemberWalletMessage?
   savings                MemberSaving[]
+  reviewFeedback         ReviewFeedback[]
 
   @@unique([clinicId, phone])
   @@unique([clinicId, code])
@@ -552,17 +554,28 @@ model MemberWalletMessage {
 }
 
 model ClinicNotificationSettings {
-  id                 String               @id @default(uuid())
-  clinicId           String               @unique
-  clinic             Clinic               @relation(fields: [clinicId], references: [id], onDelete: Cascade)
-  notifyOnCredit     ClinicNotifyOnCredit @default(MILESTONE_AND_TIER)
-  marketingEnabled   Boolean              @default(true)
+  id                  String               @id @default(uuid())
+  clinicId            String               @unique
+  clinic              Clinic               @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  notifyOnCredit      ClinicNotifyOnCredit @default(MILESTONE_AND_TIER)
+  marketingEnabled    Boolean              @default(true)
   /// Clinic-level template variables. Null until the clinic sets them; an automation that needs
   /// one cannot be switched on before then.
-  googleReviewUrl    String?
+  googleReviewUrl     String?
+  /// Review requests link to Voone's rating page (/opina/<token>) instead of straight to Google:
+  /// 4-5 stars go on to googleReviewUrl, 1-3 to googleFormUrl. Off for every clinic until it opts
+  /// in; while off, the request is the original one-time message with the Google link.
+  ratingPageEnabled   Boolean              @default(false)
+  /// With the rating page on, ask after every this-many visits until the member rates.
+  ratingEveryVisits   Int                  @default(3)
+  /// The clinic's own feedback form (e.g. a Google Form) that 1-3 star ratings are sent on to.
+  googleFormUrl       String?
+  /// When the rating page was last switched on. The daily catch-up only looks at visits recorded
+  /// since then, so switching it on does not message everyone who came in last week.
+  ratingPageEnabledAt DateTime?
   /// DEPRECATED, no longer read or written: a referral message now names the reward the live
   /// programme's referral ladder gives that member. Kept for one release; a later migration drops it.
-  referralRewardText String?
+  referralRewardText  String?
 
   /// DEPRECATED, no longer read or written: the per-event copy moved to ClinicAutomation. Kept
   /// for one release so a rollback or an older instance still finds its columns; a later
@@ -601,6 +614,41 @@ model ClinicAutomation {
   updatedAt DateTime        @updatedAt
 
   @@unique([clinicId, event])
+}
+
+/// One rating-page link sent with a review request (REVIEW_REQUEST while the clinic's rating page
+/// is on). Created when the message is sent; the stars and where the customer went next are
+/// filled in from the public page. A rated row stops every later request to that member.
+model ReviewFeedback {
+  id              String     @id @default(uuid())
+  clinicId        String
+  clinic          Clinic     @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  memberId        String
+  member          Member     @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  /// The visit that made the request due. Null only if that visit row is ever deleted.
+  visitId         String?
+  visit           PaidVisit? @relation(fields: [visitId], references: [id], onDelete: SetNull)
+  /// The member's visit count at this clinic when it was sent: one request per member per count.
+  visitNumber     Int
+  /// The random key in the page's link (/opina/<token>).
+  token           String     @unique
+  /// When the message carrying the link was queued to at least one wallet. Null while unsent: only
+  /// a sent link counts as asked, and a later attempt for the same visit number reuses an unsent one.
+  sentAt          DateTime?
+  /// 1-5, null until the customer picks stars. Opening the page alone leaves it null.
+  rating          Int?
+  /// When stars were first submitted. Changing them on the page keeps this first time.
+  ratedAt         DateTime?
+  /// First time the page sent the customer on to the clinic's Google review link.
+  googleClickedAt DateTime?
+  /// First time the page sent the customer on to the clinic's own form.
+  formClickedAt   DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  @@unique([clinicId, memberId, visitNumber])
+  @@index([clinicId, ratedAt])
+  @@index([memberId])
 }
 
 model ClinicLocation {
@@ -1017,7 +1065,8 @@ model PaidVisit {
   voidedBy   String?
   voidReason String?
 
-  redemptions MemberReward[] @relation("RedeemedAt")
+  redemptions    MemberReward[]   @relation("RedeemedAt")
+  reviewFeedback ReviewFeedback[]
 
   @@unique([clinicId, idempotencyKey])
   @@unique([memberBonoId, bonoSessionNumber])
