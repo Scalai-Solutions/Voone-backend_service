@@ -104,6 +104,16 @@ An isolation test, not a feature test: seed a real clinic with members, visits, 
 - Four defaults, pending your answers to the questions below: clinics first; real passes allowed on the tester's own phone, with a twin Google class; points and tier alerts allowed to the tester's own pass but scheduled automations and review requests off; test data kept until the clinic presses Reiniciar.
 - Twin inactive, staff resolver separate from the public one; cookie-based session override; owner and manager only; no email from a sandbox; manual reset with a "programme changed" prompt instead of auto-sync.
 
+## Settled after the builder check (my calls)
+
+- **Provider calls in the acceptance test.** Allowed: issuing a pass for a sandbox member, revoking sandbox passes on reset and on the real clinic's delete, event-driven points and tier updates to sandbox passes, and a sandbox broadcast. The test runs against fake providers and asserts that every provider call refers only to sandbox object ids and serials, that every notification recipient is a sandbox member, and that no mail was sent and no real-clinic object was touched.
+- **Quota.** The twin has its own `notificationsUsedThisMonth`, reset by Reiniciar. A sandbox send never touches the real clinic's counter or audit log. The acceptance test asserts the real clinic's counters are unchanged.
+- **Flag.** `SANDBOX_ENABLED` is a backend environment variable read at runtime, default off. An optional `SANDBOX_CLINIC_IDS` allowlist (comma-separated; empty means every clinic when enabled) allows a pilot on one clinic first. The backend tells the frontend whether the toggle is available for the signed-in clinic, so the frontend has no flag of its own.
+- **Flows without email.** The staff route requires an email for a member, and a made-up address is fine because nothing is sent. The pass link and QR are shown on screen. No member flow found depends on an emailed link or code.
+- **Voone admins.** They cannot enter a sandbox in this version. The admin-by-id routes still resolve a twin by its id, so a direct admin look is possible later without a new resolver; the admin lists never show twins.
+- **Real clinic hard delete.** It wipes the twin first through the same path as reset, plus deletes the twin's template and class rows. A failed provider revocation is logged and does not block the delete, because the admin chose to delete and a stuck provider must not trap the clinic's data.
+- **Build order if a default is reversed.** The wallet part sits behind one seam (issue a pass, or show a preview), so "preview only" replaces it without touching the rest. "Suppress all alerts" removes the event-driven exceptions. "Wipe on exit" makes Salir call the reset.
+
 ## Open facts to check while building
 
 - Whether Google imposes a limit on classes per issuer. The code has no quota handling and a twin adds one class per clinic.
@@ -116,6 +126,7 @@ File layout and names, the exact cookie format, the Spanish wording of the banne
 
 ## Questions only Hritik can settle
 
+0. **Is the Google Wallet issuer still in demo mode?** Classes are created as "under review", and `GOOGLE_WALLET_PUBLISHING_STATUS` is unset in production (so `demo`). In demo mode only allow-listed Google accounts can add a pass, so a clinic owner's own account could not install a test pass and "real pass on your phone" would work on Apple only. If the issuer is approved, Google works as designed. If not, test members get an Apple pass and a preview for Google, until it is approved.
 1. **Who is it for first?** Clinics trying things (this design), or Voone staff diagnosing a real client's issue (a different tool: read-only "view as member").
 2. **Wallet passes in test mode:** real pass on the tester's own phone (default), or a preview image only.
 3. **Messages in test mode:** let points and tier alerts reach the tester's pass (default), or suppress all.
