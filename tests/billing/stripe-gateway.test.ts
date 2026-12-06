@@ -253,6 +253,12 @@ describe("StripeGateway.createCheckout", () => {
     });
   });
 
+  it("charges in euros only: Stripe's currency conversion for foreign visitors is switched off", async () => {
+    await new StripeGateway(SETTINGS, client as never).createCheckout(input);
+
+    expect(captured.params).toMatchObject({ adaptive_pricing: { enabled: false } });
+  });
+
   it("never sends the parameter the current Stripe SDK removed", async () => {
     await new StripeGateway(SETTINGS, client as never).createCheckout(input);
 
