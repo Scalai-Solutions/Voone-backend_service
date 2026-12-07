@@ -279,15 +279,22 @@ export class AutomationSettingsService {
   }
 }
 
-/** Whether a save changes anything the rating page's rules look at. */
+/**
+ * Whether a save changes anything the rating page's rules look at. The Google link is one: the
+ * copy can carry it, so a longer link can push the rating link past Apple's cap.
+ */
 const touchesRatingPage = (patch: NotificationSettingsPatch): boolean =>
   patch.ratingPageEnabled !== undefined ||
+  patch.googleReviewUrl !== undefined ||
   patch.ratingEveryVisits !== undefined ||
   patch.googleFormUrl !== undefined ||
   patch.automations?.REVIEW_REQUEST !== undefined;
 
-/** A first name as long as most get, to measure the message before anyone receives it. */
-const SAMPLE_FIRST_NAME = "x".repeat(12);
+/**
+ * A first name longer than nearly any (only the first word of the name is used), to measure the
+ * message before anyone receives it.
+ */
+const SAMPLE_FIRST_NAME = "x".repeat(15);
 
 /** The longest date Apple's card line can start with. */
 const SAMPLE_CARD_DATE = "30 sep";

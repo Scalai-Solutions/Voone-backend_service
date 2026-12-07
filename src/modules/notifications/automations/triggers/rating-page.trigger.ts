@@ -8,7 +8,9 @@ import {
 
 import { config } from "../../../../config/env";
 import { feedbackLink, newFeedbackToken } from "../../../review-feedback/review-feedback";
+import { templateVariables } from "../../template";
 import { resolveAutomations, type AutomationSetting } from "../automation-settings.service";
+import { FEEDBACK_LINK_VARIABLE } from "../catalog";
 import type {
   AutomationDispatchService,
   AutomationRecipient,
@@ -198,17 +200,28 @@ const openRequest = async (
   }
 };
 
+/** The review copy to send with the page on: only one that carries the member's link. */
+type RatingCopy = Pick<AutomationSetting, "header" | "body">;
+
+const carriesLink = (copy: RatingCopy): boolean =>
+  templateVariables(copy.body).includes(FEEDBACK_LINK_VARIABLE);
+
 /**
  * Sends one member their link. The idempotency key is the same from both paths and on every
  * retry, so a link reused after a failed attempt never reaches a phone twice. The link counts
  * as asked only once the message was queued to a wallet.
+ *
+ * `copy` is the copy read alongside the switch, and dispatch renders exactly it: a save that
+ * switches the page off mid-send cannot turn this into a message without the link that still
+ * counts as asked.
  */
 const sendRatingRequest = async (
   prisma: PrismaClient,
   sender: AutomationDispatchService,
   linkFor: FeedbackLinkFor,
   clinicId: string,
-  candidate: RatingCandidate
+  candidate: RatingCandidate,
+  copy: RatingCopy
 ): Promise<DispatchResult | null> => {
   const request = await openRequest(prisma, clinicId, candidate);
 
@@ -221,6 +234,7 @@ const sendRatingRequest = async (
     recipients: [
       { memberId: candidate.memberId, values: { feedback_link: linkFor(request.token) } }
     ],
+    copy: { header: copy.header, body: copy.body },
     meta: { ratingPage: true, visitNumber: candidate.visitNumber }
   });
 
@@ -249,8 +263,9 @@ export class RatingPageNotifier {
     const rows = await this.prisma.clinicAutomation.findMany({
       where: { clinicId: input.clinicId, event: AutomationEvent.REVIEW_REQUEST }
     });
+    const automation = resolveAutomations(rows).REVIEW_REQUEST;
 
-    if (!canSend(settings, resolveAutomations(rows).REVIEW_REQUEST)) return null;
+    if (!canSend(settings, automation) || !carriesLink(automation)) return null;
 
     const candidate = await this.candidate(input);
 
@@ -264,7 +279,7 @@ export class RatingPageNotifier {
     );
 
     return due
-      ? sendRatingRequest(this.prisma, this.sender, this.linkFor, input.clinicId, due)
+      ? sendRatingRequest(this.prisma, this.sender, this.linkFor, input.clinicId, due, automation)
       : null;
   }
 
@@ -306,6 +321,10 @@ export class RatingPageNotifier {
  * covers members who came in during the last week, since the page was switched on, and were
  * not sent their link. It sends each one itself, under the after-visit send's key, and gives
  * the dispatcher no recipients of its own.
+ *
+ * Each recent visit is judged at its own position, as the after-visit send does: a member who
+ * reached a multiple (visit 3) and came back before the catch-up ran (visit 4) is still asked
+ * for visit 3.
  */
 export class RatingPageTrigger {
   constructor(
@@ -318,7 +337,7 @@ export class RatingPageTrigger {
     { clinicId, now, setting }: TriggerContext,
     settings: RatingPageSettings
   ): Promise<AutomationRecipient[]> {
-    if (!canSend(settings, setting)) return [];
+    if (!canSend(settings, setting) || !carriesLink(setting)) return [];
 
     const recent = await this.prisma.paidVisit.findMany({
       where: {
@@ -329,32 +348,62 @@ export class RatingPageTrigger {
           ? { createdAt: { gte: settings.ratingPageEnabledAt } }
           : {})
       },
-      select: { memberId: true },
-      distinct: ["memberId"]
+      select: { id: true, memberId: true }
     });
 
     if (recent.length === 0) return [];
 
-    const totals = await this.prisma.paidVisit.groupBy({
-      by: ["memberId"],
+    // Every non-voided visit of those members, in the order the after-visit send counts them.
+    const history = await this.prisma.paidVisit.findMany({
       where: {
         clinicId,
-        memberId: { in: recent.map((visit) => visit.memberId) },
+        memberId: { in: [...new Set(recent.map((visit) => visit.memberId))] },
         voidedAt: null
       },
-      _count: { _all: true }
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true, memberId: true }
     });
+    const recentIds = new Set(recent.map((visit) => visit.id));
+    const seen = new Map<string, number>();
+    const candidates: RatingCandidate[] = [];
+
+    for (const visit of history) {
+      const visitNumber = (seen.get(visit.memberId) ?? 0) + 1;
+
+      seen.set(visit.memberId, visitNumber);
+      if (recentIds.has(visit.id)) {
+        candidates.push({ memberId: visit.memberId, visitNumber, visitId: visit.id });
+      }
+    }
+
     const due = await dueForRatingPage(
       this.prisma,
       clinicId,
-      totals.map((row) => ({ memberId: row.memberId, visitNumber: row._count._all })),
+      candidates,
       settings.ratingEveryVisits
     );
+    // At most one message per member a day: their latest due visit.
+    const latest = new Map<string, RatingCandidate>();
 
     for (const candidate of due) {
+      const kept = latest.get(candidate.memberId);
+
+      if (!kept || candidate.visitNumber > kept.visitNumber) {
+        latest.set(candidate.memberId, candidate);
+      }
+    }
+
+    for (const candidate of latest.values()) {
       // One member failing must not stop the rest; their unsent link is retried next time.
       try {
-        await sendRatingRequest(this.prisma, this.sender, this.linkFor, clinicId, candidate);
+        await sendRatingRequest(
+          this.prisma,
+          this.sender,
+          this.linkFor,
+          clinicId,
+          candidate,
+          setting
+        );
       } catch (error) {
         console.error("[notifications] rating page request failed", {
           clinicId,

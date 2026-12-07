@@ -1,7 +1,8 @@
-import { Prisma } from "@prisma/client";
+import { AutomationEvent, Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 
 import { resolveAutomations } from "../../../src/modules/notifications/automations/automation-settings.service";
+import { automationDefinition } from "../../../src/modules/notifications/automations/catalog";
 import {
   RatingPageNotifier,
   RatingPageTrigger,
@@ -12,9 +13,12 @@ import {
 } from "../../../src/modules/notifications/automations/triggers/rating-page.trigger";
 
 const DEFAULTS = resolveAutomations([]);
+/** The copy switching the page on saves: the only copy the page sends. */
+const PAGE_BODY = automationDefinition(AutomationEvent.REVIEW_REQUEST).ratingPage!.body;
 const now = new Date("2026-12-05T10:00:00Z");
 const today = { dateKey: "2026-12-05", year: 2026, month: 12, day: 5 };
-const enabledSetting = { ...DEFAULTS.REVIEW_REQUEST, enabled: true };
+const enabledSetting = { ...DEFAULTS.REVIEW_REQUEST, enabled: true, body: PAGE_BODY };
+const PAGE_COPY = { header: enabledSetting.header, body: PAGE_BODY };
 const ctx = { clinicId: "c1", today, now, setting: enabledSetting };
 
 const SETTINGS: RatingPageSettings = {
@@ -41,12 +45,17 @@ interface StoredLink {
 const stub = (
   opts: {
     automationEnabled?: boolean;
+    /** The saved review body; the page's own copy unless set. */
+    body?: string;
     /** What paidVisit.count answers: the recorded visit's position. */
     position?: number;
     visit?: { id: string; createdAt: Date } | null;
-    /** Non-voided visits per member, for the catch-up's groupBy. */
+    /** Non-voided visits per member (ids <member>-1, <member>-2, ...), for the catch-up. */
     counts?: Record<string, number>;
+    /** Members whose latest visit falls in the catch-up's window. */
     recent?: string[];
+    /** The window's visits, when not just each recent member's latest. */
+    recentVisits?: Array<{ id: string; memberId: string }>;
     links?: StoredLink[];
     withPass?: string[];
     createFails?: boolean;
@@ -64,7 +73,7 @@ const stub = (
       findMany: async () =>
         opts.automationEnabled === false
           ? []
-          : [{ ...DEFAULTS.REVIEW_REQUEST, enabled: true, event: "REVIEW_REQUEST" }]
+          : [{ ...enabledSetting, body: opts.body ?? PAGE_BODY, event: "REVIEW_REQUEST" }]
     },
     paidVisit: {
       count: async (args: { where: Record<string, unknown> }) => {
@@ -73,15 +82,26 @@ const stub = (
       },
       findFirst: async () =>
         opts.visit === undefined ? { id: "v-latest", createdAt: now } : opts.visit,
+      // The catch-up's two reads: the window's visits (dated), then the members' whole history.
       findMany: async (args: { where: Record<string, unknown> }) => {
-        recentArgs.push(args);
-        return (opts.recent ?? []).map((memberId) => ({ memberId }));
-      },
-      groupBy: async () =>
-        Object.entries(opts.counts ?? {}).map(([memberId, count]) => ({
-          memberId,
-          _count: { _all: count }
-        }))
+        if (args.where.occurredAt) {
+          recentArgs.push(args);
+          return (
+            opts.recentVisits ??
+            (opts.recent ?? []).map((memberId) => ({
+              id: `${memberId}-${opts.counts?.[memberId] ?? 0}`,
+              memberId
+            }))
+          );
+        }
+
+        return Object.entries(opts.counts ?? {}).flatMap(([memberId, count]) =>
+          Array.from({ length: count }, (_, index) => ({
+            id: `${memberId}-${index + 1}`,
+            memberId
+          }))
+        );
+      }
     },
     reviewFeedback: {
       findMany: async () => opts.links ?? [],
@@ -202,6 +222,7 @@ describe("RatingPageNotifier (after a visit, with the rating page on)", () => {
         event: "REVIEW_REQUEST",
         idempotencyKey: "review-page:member:m1:v3",
         recipients: [{ memberId: "m1", values: { feedback_link: linkFor("tok1") } }],
+        copy: PAGE_COPY,
         meta: { ratingPage: true, visitNumber: 3 }
       }
     ]);
@@ -246,6 +267,15 @@ describe("RatingPageNotifier (after a visit, with the rating page on)", () => {
     });
 
     expect([off, noMarketing, noForm].flatMap((s) => [...s.created, ...s.sent])).toEqual([]);
+  });
+
+  it("sends nothing when the saved copy has no rating link (switched off mid-send)", async () => {
+    const s = stub({ position: 3, visit, body: DEFAULTS.REVIEW_REQUEST.body });
+
+    expect(
+      await new RatingPageNotifier(s.prisma, s.sender, linkFor).notifyIfDue(input, SETTINGS)
+    ).toBeNull();
+    expect([...s.created, ...s.sent]).toEqual([]);
   });
 
   it("does not count a send that went nowhere as asked", async () => {
@@ -312,9 +342,52 @@ describe("RatingPageTrigger (daily catch-up, with the rating page on)", () => {
     expect(s.sent).toEqual([
       expect.objectContaining({
         idempotencyKey: "review-page:member:a:v3",
-        recipients: [{ memberId: "a", values: { feedback_link: linkFor("tok1") } }]
+        recipients: [{ memberId: "a", values: { feedback_link: linkFor("tok1") } }],
+        copy: PAGE_COPY
       })
     ]);
+  });
+
+  it("still asks for a multiple the member has since gone past", async () => {
+    // Visit 3 came in this week (the pass was not ready then), and visit 4 before the catch-up.
+    const s = stub({
+      counts: { a: 4 },
+      recentVisits: [
+        { id: "a-3", memberId: "a" },
+        { id: "a-4", memberId: "a" }
+      ]
+    });
+
+    await new RatingPageTrigger(s.prisma, s.sender, linkFor).findRecipients(ctx, SETTINGS);
+
+    expect(s.created).toEqual([expect.objectContaining({ visitNumber: 3, visitId: "a-3" })]);
+    expect(s.sent).toEqual([
+      expect.objectContaining({ idempotencyKey: "review-page:member:a:v3" })
+    ]);
+  });
+
+  it("sends a member one message a day, for their latest due visit", async () => {
+    const s = stub({
+      counts: { a: 6 },
+      recentVisits: ["a-3", "a-4", "a-5", "a-6"].map((id) => ({ id, memberId: "a" }))
+    });
+
+    await new RatingPageTrigger(s.prisma, s.sender, linkFor).findRecipients(ctx, SETTINGS);
+
+    expect(s.sent).toEqual([
+      expect.objectContaining({ idempotencyKey: "review-page:member:a:v6" })
+    ]);
+  });
+
+  it("sends nothing while the saved copy has no rating link", async () => {
+    const s = stub({ recent: ["a"], counts: { a: 3 } });
+
+    await new RatingPageTrigger(s.prisma, s.sender, linkFor).findRecipients(
+      { ...ctx, setting: { ...enabledSetting, body: DEFAULTS.REVIEW_REQUEST.body } },
+      SETTINGS
+    );
+
+    expect([...s.created, ...s.sent]).toEqual([]);
   });
 
   it("only looks at visits recorded since the page was switched on", async () => {

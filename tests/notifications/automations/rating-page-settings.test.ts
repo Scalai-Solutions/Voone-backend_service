@@ -182,6 +182,26 @@ describe("rating page settings", () => {
     ).rejects.toThrow(/acorta el mensaje unos \d+ caracteres/);
   });
 
+  it("refuses a longer Google link that would push the rating link off an Apple card", async () => {
+    const { service } = build({
+      settings: { ratingPageEnabled: true, googleFormUrl: FORM },
+      rows: [{ ...REVIEW_ROW, body: `Reseña {google_maps_link} o valora {feedback_link}` }]
+    });
+
+    await expect(
+      service.patch("c1", { googleReviewUrl: `https://g.page/r/${"a".repeat(240)}/review` })
+    ).rejects.toThrow(/acorta el mensaje unos \d+ caracteres/);
+  });
+
+  it("checks nothing new when a clinic without the page changes its Google link", async () => {
+    const { service, clinicReads } = build();
+
+    await expect(
+      service.patch("c1", { googleReviewUrl: `https://g.page/r/${"a".repeat(240)}/review` })
+    ).resolves.toBeDefined();
+    expect(clinicReads).toEqual([]);
+  });
+
   it("holds no unrelated save to the page's rules", async () => {
     // Stored state the page's rules would refuse: on, with no form link and no link in the copy.
     const { service, clinicReads } = build({
