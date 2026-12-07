@@ -50,6 +50,9 @@ import {
 import { PrismaChangeRequestMailStore } from "../../modules/change-requests/prisma.mail-store";
 import { SendGridMailer } from "../../modules/mail/mailer";
 import { assertNotSandbox } from "../../modules/sandbox/sandbox.guard";
+import { sandboxSettings } from "../../modules/sandbox/sandbox.config";
+import { SandboxService } from "../../modules/sandbox/sandbox.service";
+import { createSandboxRouter } from "./sandbox.route";
 import { PrismaChangeRequestRepository } from "../../modules/change-requests/prisma.repository";
 import { ChangeRequestService } from "../../modules/change-requests/service";
 import { PrismaCatalogRepository } from "../../modules/onboarding/catalog.repository";
@@ -271,6 +274,19 @@ v1Router.use(
     findClinic: (slug) => findClinicForStaff(prisma, slug),
     clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0,
     assertNotSandbox: (clinicId) => assertNotSandbox(prisma, clinicId)
+  })
+);
+
+/**
+ * "Modo prueba": status, enter and reset, for a real clinic's owner or manager. The settings are
+ * read from the config on each request, and the service builds the production wallet revoker
+ * (the registry's) itself, as the admin hard delete does.
+ */
+v1Router.use(
+  createSandboxRouter({
+    service: new SandboxService(prisma),
+    findClinic: (slug) => findClinicForStaff(prisma, slug),
+    settings: () => sandboxSettings(config)
   })
 );
 

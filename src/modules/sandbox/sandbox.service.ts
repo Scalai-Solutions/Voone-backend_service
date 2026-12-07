@@ -137,6 +137,10 @@ export class SandboxService {
 
     await this.prisma.$transaction(
       async (tx) => {
+        // Two resets of one twin (a double click, two tabs) take turns: the second waits here and
+        // then wipes and copies again, instead of interleaving its deletes with the first's
+        // inserts. Held until this transaction ends. hashtext maps the id to the lock's int key.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${twin.id}))`;
         await wipeTwinRows(tx, twin.id);
         await copyConfigurationInto(tx, realClinicId, twin.id, this.now());
       },
@@ -199,7 +203,8 @@ export class SandboxService {
     };
   }
 
-  private findTwin(realClinicId: string): Promise<SandboxTwin | null> {
+  /** The real clinic's twin, or null when it has none. Read-only: never creates one. */
+  findTwin(realClinicId: string): Promise<SandboxTwin | null> {
     return this.prisma.clinic.findUnique({
       where: { sandboxOfId: realClinicId },
       select: { id: true, slug: true }
