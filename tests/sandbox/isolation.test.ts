@@ -821,6 +821,31 @@ const clinicRows = async (clinicId: string): Promise<Record<string, unknown>> =>
   return rows;
 };
 
+/**
+ * The automation report counts notifications per type with a GROUP BY that has no order, so types
+ * with equal counts come back in any order: those lists are compared sorted by type.
+ */
+const typeCountsSorted = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    const items = value.map(typeCountsSorted);
+    const isTypeCounts = items.every(
+      (item) => typeof item === "object" && item !== null && "type" in item && "count" in item
+    );
+
+    return isTypeCounts && items.length > 0
+      ? [...items].sort((a, b) => String((a as Json).type).localeCompare(String((b as Json).type)))
+      : items;
+  }
+
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, inner]) => [key, typeCountsSorted(inner)])
+    );
+  }
+
+  return value;
+};
+
 /** Every staff and admin read of one clinic, through the real routes, as its own session. */
 const clinicReads = async (clinic: {
   id: string;
@@ -849,7 +874,9 @@ const clinicReads = async (clinic: {
     template: await read(`/templates/current?clinicId=${clinic.id}`, {}),
     adminClinic: await read(`/admin/clinics/${clinic.id}`, ADMIN),
     adminChangeRequests: await read(`/admin/clinics/${clinic.id}/change-requests`, ADMIN),
-    automationReport: await read(`/admin/notifications/clinics/${clinic.id}`, ADMIN),
+    automationReport: typeCountsSorted(
+      await read(`/admin/notifications/clinics/${clinic.id}`, ADMIN)
+    ),
     scanTreatments: await read(`/points/treatments?clinicId=${clinic.id}`, s)
   };
 
@@ -1692,6 +1719,14 @@ describe("isolation: a sandbox session never reaches the real clinic, and the re
   /* Attacks                                                                                    */
   /* ---------------------------------------------------------------------------------------- */
 
+  /**
+   * A 403, or a 404 the ROUTE gave (it names a code). The app's catch-all 404 ("Not found", no
+   * code) means the path matched no route at all, which proves nothing, so it does not count.
+   */
+  const isRefusal = (res: { status: number; body: Json | null }): boolean =>
+    res.status === 403 ||
+    (res.status === 404 && !(res.body?.message === "Not found" && res.body.code === undefined));
+
   // A refusal is a 403 or a 404 (as each route designs it), never a success and never a crash.
   // Each table below collects every request that was NOT refused into one list, so one run shows
   // every leak at once rather than the first only.
@@ -1793,6 +1828,13 @@ describe("isolation: a sandbox session never reaches the real clinic, and the re
       // The admin by-id routes with the real clinic's id.
       ["PATCH", `/admin/clinics/${real.id}`, { name: "Hackeado" }],
       ["DELETE", `/admin/clinics/${real.id}`],
+      // Express matches paths in any case; the scope check must too.
+      ["DELETE", `/ADMIN/Clinics/${real.id}`],
+      [
+        "PUT",
+        `/Admin/Clinics/${real.id}/onboarding/perk-values`,
+        { diag: 1, mejora: 1, sorpresa: 1 }
+      ],
       ["POST", `/admin/clinics/${real.id}/activate`],
       [
         "PUT",
@@ -1869,7 +1911,7 @@ describe("isolation: a sandbox session never reaches the real clinic, and the re
     for (const [method, path, body, extra] of attempts) {
       const res = await call(method, path, { ...sb, ...(extra ?? {}) }, body);
 
-      if (![403, 404].includes(res.status)) {
+      if (!isRefusal(res)) {
         outcomes.push(
           `${method} ${path} -> ${res.status} ${JSON.stringify(res.body).slice(0, 160)}`
         );
@@ -1880,7 +1922,16 @@ describe("isolation: a sandbox session never reaches the real clinic, and the re
     // by the twin's id, so it answers 200 with an empty list rather than a 404, and discloses nothing.
     const rewards = await call("GET", `/clinics/${twin.slug}/members/${bea}/rewards`, sb);
 
-    expect([200, 403, 404]).toContain(rewards.status);
+    // NOT refused (200), but it reflects nothing of the real member: the answer is exactly the one a
+    // member id that exists nowhere gets. Reported as such rather than counted as a refusal.
+    const nobody = await call(
+      "GET",
+      `/clinics/${twin.slug}/members/00000000-0000-4000-8000-000000000000/rewards`,
+      sb
+    );
+
+    expect(rewards.status).toBe(nobody.status);
+    expect(rewards.body).toEqual(nobody.body);
     if (rewards.status === 200) expect(rewards.body?.rewards).toEqual([]);
 
     // One list, so every leak shows at once rather than the first only.
@@ -1965,6 +2016,18 @@ describe("isolation: a sandbox session never reaches the real clinic, and the re
       ],
       ["PATCH", `/admin/clinics/${twin.id}`, rs, { name: "Hackeado" }],
       ["POST", `/clinics/${twin.slug}/sandbox/reset`, rs],
+      [
+        "PUT",
+        `/admin/clinics/${twin.id}/onboarding/perk-values`,
+        rs,
+        { diag: 1, mejora: 1, sorpresa: 1 }
+      ],
+      [
+        "PUT",
+        `/Admin/Clinics/${twin.id}/onboarding/perk-values`,
+        rs,
+        { diag: 1, mejora: 1, sorpresa: 1 }
+      ],
       // The staff key alone (a caller from before the frontend sent the scope headers).
       ["GET", `/clinics/${twin.slug}/members`, STAFF],
       [
@@ -1997,7 +2060,7 @@ describe("isolation: a sandbox session never reaches the real clinic, and the re
     for (const [method, path, headers, body] of attempts) {
       const res = await call(method, path, headers, body);
 
-      if (![403, 404].includes(res.status)) {
+      if (!isRefusal(res)) {
         outcomes.push(
           `${method} ${path} -> ${res.status} ${JSON.stringify(res.body).slice(0, 160)}`
         );
