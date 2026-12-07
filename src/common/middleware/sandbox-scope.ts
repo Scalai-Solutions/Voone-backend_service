@@ -185,25 +185,55 @@ export const createSandboxScope = (
   };
 };
 
-/** Case-insensitive, as Express's own routing is: `/Admin/Clinics/<id>` reaches the same routes. */
-const ADMIN_CLINIC_PATH = /^\/clinics\/([^/]+)/i;
+/**
+ * Case-insensitive, as Express's own routing is: `/Admin/Clinics/<id>` reaches the same routes.
+ * OWN_TWIN_PATH is the only admin path a sandbox session may use (its own twin's by-id routes);
+ * CLINIC_SEGMENT finds a clinic named ANYWHERE in an admin path (`/admin/notifications/clinics/
+ * <id>` as well as `/admin/clinics/<id>/...`), so a router under another prefix is covered too.
+ */
+const OWN_TWIN_PATH = /^\/clinics\/[^/]+/i;
+const CLINIC_SEGMENT = /\/clinics\/([^/]+)/gi;
+
+/** Every clinic id an admin request names: path segments and `?clinicId=` (one or many). */
+const clinicIdsNamed = (req: Request): string[] | null => {
+  const ids: string[] = [];
+
+  for (const match of req.path.matchAll(CLINIC_SEGMENT)) {
+    try {
+      ids.push(decodeURIComponent(match[1]));
+    } catch {
+      // A malformed escape names no clinic it can be checked against.
+      return null;
+    }
+  }
+
+  const query = req.query.clinicId;
+
+  for (const value of Array.isArray(query) ? query : [query]) {
+    if (typeof value === "string" && value.trim()) ids.push(value.trim());
+  }
+
+  return ids;
+};
 
 /**
  * The same rules for the Voone admin routes, mounted on `/admin`: the `/clinics/:slug` mount above
  * never sees them, and several act on a clinic named by id (`DELETE /admin/clinics/:clinicId`,
- * activate, the onboarding catalogue and programme editors, credentials). Without this, a request
- * carrying a sandbox session's headers could delete or rewrite the real clinic.
+ * activate, the onboarding catalogue and programme editors, credentials, the automation report,
+ * the change-request inbox's `?clinicId=`). Without this, a request carrying a sandbox session's
+ * headers could delete or rewrite the real clinic.
  *
  * - A request carrying `x-voone-sandbox` reaches only its own twin, on `/admin/clinics/<twin
  *   id>/*` (Settings › Información del centro). Every other admin route refuses it: the admin
  *   portal never sends that header, since admins cannot enter a sandbox, so its role does not
  *   open anything to such a request.
- * - Any other caller on `/admin/clinics/:clinicId/*` follows the clinic rules unless it is the
- *   admin portal (`x-actor-role: voone_admin`), which may look at any clinic, a twin included,
- *   as before. So a real clinic's session cannot reach its twin through an admin route either.
+ * - Any other caller follows the clinic rules for EVERY clinic the admin request names, in its
+ *   path or in `?clinicId=`, unless it is the admin portal (`x-actor-role: voone_admin`), which
+ *   may look at any clinic, a twin included, as before. So a real clinic's session cannot reach
+ *   its twin through an admin route either.
  *
- * An unknown clinic goes on to the route, which answers it as before, except for a sandbox
- * request, which has no business with any clinic but its own twin.
+ * An unknown clinic, or a malformed id, goes on to the route, which answers it as before, except
+ * for a sandbox request, which has no business with any clinic but its own twin.
  */
 export const createAdminSandboxScope = (
   options: { lookup: Pick<ScopeLookup, "clinicById"> } & Partial<SandboxScopeOptions>
@@ -215,10 +245,9 @@ export const createAdminSandboxScope = (
 
   return (req, _res, next) => {
     const sandbox = req.header(SANDBOX_HEADER) !== undefined;
-    const match = ADMIN_CLINIC_PATH.exec(req.path);
 
-    if (!match) {
-      next(sandbox ? new ClinicScopeMismatchError() : undefined);
+    if (sandbox && !OWN_TWIN_PATH.test(req.path)) {
+      next(new ClinicScopeMismatchError());
 
       return;
     }
@@ -229,24 +258,22 @@ export const createAdminSandboxScope = (
       return;
     }
 
-    let clinicId: string;
+    const ids = clinicIdsNamed(req);
 
-    try {
-      clinicId = decodeURIComponent(match[1]);
-    } catch {
-      // A malformed escape names no clinic: the route answers it as it always did.
+    if (ids === null || ids.length === 0) {
       next(sandbox ? new ClinicScopeMismatchError() : undefined);
 
       return;
     }
 
-    options.lookup
-      .clinicById(clinicId)
-      .then((clinic) => {
-        if (!clinic) {
-          if (sandbox) throw new ClinicScopeMismatchError();
-        } else {
-          assertClinicInScope(req, clinic, resolved, () => new ClinicNotFoundError(clinicId));
+    Promise.all(ids.map((id) => options.lookup.clinicById(id).then((clinic) => ({ id, clinic }))))
+      .then((found) => {
+        for (const { id, clinic } of found) {
+          if (!clinic) {
+            if (sandbox) throw new ClinicScopeMismatchError();
+          } else {
+            assertClinicInScope(req, clinic, resolved, () => new ClinicNotFoundError(id));
+          }
         }
 
         next();
