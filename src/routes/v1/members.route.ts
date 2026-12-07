@@ -27,6 +27,7 @@ import { clientIp } from "../../common/utils/client-ip";
 import { config } from "../../config/env";
 import { prisma } from "../../infrastructure/database/prisma-client";
 import { findClinicBySlug, findClinicForStaff } from "../../modules/clinics/clinic.service";
+import { googleIsPreviewOnly } from "../../modules/sandbox/sandbox.google-preview";
 import { billing } from "./billing.module";
 import { withMemberCode } from "../../modules/members/member-code";
 import { OnboardingError } from "../../modules/onboarding/onboarding.service";
@@ -301,19 +302,6 @@ const installUrlFor = (artifact: InstallArtifact, code: string): string | null =
 
   return frontendUrl(`/api/wallet/passes/${encodeURIComponent(code)}/apple`);
 };
-
-/**
- * Whether this clinic's members get a Google preview instead of a Google object.
- *
- * In `demo` publishing status only allow-listed Google accounts can add a pass, so a clinic owner
- * trying test mode with their own account could not install one. A sandbox member therefore gets
- * no Google object while the status is `demo`, and the responses say so (`googlePreview`) for the
- * screen to show a preview. In `live` the object is issued, into a class created lazily from the
- * twin's own template. A real clinic is never affected. This is the one place a Google object is
- * issued for a member (the .pkpass route and the card issuer are Apple-only).
- */
-const googleIsPreviewOnly = (clinic: { isSandbox: boolean }): boolean =>
-  clinic.isSandbox && config.GOOGLE_WALLET_PUBLISHING_STATUS === "demo";
 
 /** The response key, present only when a preview stands in for Google: real clinics never get it. */
 const googlePreviewKey = (wallet: { googlePreview?: true }): { googlePreview?: true } =>

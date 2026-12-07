@@ -49,7 +49,11 @@ const { templatesRepository, treatmentsRepository } =
   await import("../../src/modules/templates/templates.repository");
 const { templatesController } = await import("../../src/modules/templates/templates.controller");
 
-const MINE = { id: "00000000-0000-4000-8000-000000000001", clinicId: "clinic-mine" };
+const MINE = {
+  id: "00000000-0000-4000-8000-000000000001",
+  clinicId: "clinic-mine",
+  clinic: { isSandbox: false }
+};
 const THEIRS = { id: "00000000-0000-4000-8000-000000000002", clinicId: "clinic-theirs" };
 
 const BODY = {

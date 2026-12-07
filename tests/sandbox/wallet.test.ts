@@ -37,6 +37,8 @@ interface Call {
 }
 
 const calls = vi.hoisted(() => [] as Call[]);
+/** Flipped by a test that needs a deployment with no Apple signing material. */
+const registryMode = vi.hoisted(() => ({ googleOnly: false }));
 
 vi.mock("../../src/config/env", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../src/config/env")>();
@@ -56,6 +58,12 @@ vi.mock("../../src/config/env", async (importOriginal) => {
     }
   };
 });
+
+// A template save also fires a card refresh in the background; its sync service is built outside
+// the fake registry, so it is replaced here and never reaches a real provider.
+vi.mock("../../src/modules/wallet-refresh/clinic-card-refresh", () => ({
+  refreshClinicCards: vi.fn(async () => 0)
+}));
 
 vi.mock("../../src/wallet/wallet.composition", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/wallet/wallet.composition")>();
@@ -172,7 +180,7 @@ vi.mock("../../src/wallet/wallet.composition", async (importOriginal) => {
       const registry = new WalletProviderRegistry();
       const repo = new PrismaWalletSyncRepository(prisma);
 
-      registry.register(new FakeApple(repo));
+      if (!registryMode.googleOnly) registry.register(new FakeApple(repo));
       registry.register(new FakeGoogle(repo));
 
       return registry;
@@ -471,6 +479,7 @@ describe("a real clinic is untouched", () => {
 
       const page = await call("GET", `/wallet/passes/${codeOf({ id: created.memberId })}`);
 
+      expect(page.status).toBe(200);
       expect(Object.keys((page.body?.wallet ?? {}) as Json).sort()).toEqual([
         "addToWalletUrl",
         "code",
@@ -619,5 +628,186 @@ describe("no call ever references a real clinic's class or serial", () => {
 
     expect(await realClasses()).toEqual(classesBefore);
     expect(await realObjects()).toEqual(objectsBefore);
+  });
+});
+
+describe("a template save in a sandbox session (the other place a Google class is created)", () => {
+  let preset: { id: string };
+  let extraReal: { id: string; slug: string };
+  let extraTwin: { id: string; slug: string };
+
+  const body = (programName: string) => ({
+    presetId: preset.id,
+    programName,
+    hexBackgroundColor: "#30221f"
+  });
+  const classesOf = (templateId: string) =>
+    db.walletClass.findMany({ where: { clinicTemplateId: templateId } });
+  const googleProvisions = () =>
+    calls.filter((entry) => entry.provider === "GOOGLE" && entry.op === "provision");
+  const appleProvisions = () =>
+    calls.filter((entry) => entry.provider === "APPLE" && entry.op === "provision");
+
+  beforeAll(async () => {
+    preset = await db.templatePreset.findFirstOrThrow();
+    // A second real clinic and a twin of it with NO template yet, so POST /templates has work to do.
+    extraReal = await db.clinic.create({
+      data: {
+        slug: `${PREFIX}-real3`,
+        name: "Centro real3",
+        addressLine: "Calle Prueba 3",
+        pincode: "08001"
+      }
+    });
+    extraTwin = await db.clinic.create({
+      data: {
+        slug: `${PREFIX}-twin3`,
+        name: "PRUEBA · Centro real3",
+        addressLine: "Calle Prueba 3",
+        pincode: "08001",
+        isActive: false,
+        isSandbox: true,
+        sandboxOfId: extraReal.id
+      }
+    });
+  });
+
+  beforeEach(async () => {
+    // No class yet, so a save has to create one if it is going to: provisioning is idempotent.
+    await db.walletClass.deleteMany({
+      where: {
+        OR: [
+          { clinicTemplateId: { in: [twinTemplateId, realTemplateId] } },
+          { clinicTemplate: { clinicId: { in: [extraTwin.id, extraReal.id] } } }
+        ]
+      }
+    });
+    await db.clinicTemplate.deleteMany({ where: { clinicId: extraTwin.id } });
+    await db.clinicTemplate.deleteMany({ where: { clinicId: extraReal.id } });
+  });
+
+  const patchTwin = () =>
+    call(
+      "PATCH",
+      `/templates/${twinTemplateId}`,
+      { ...session(c.twin.id, true), "x-clinic-id": c.twin.id },
+      body("PRUEBA · Club twin")
+    );
+  const postTwin = () =>
+    call(
+      "POST",
+      "/templates",
+      { ...session(extraTwin.id, true), "x-clinic-id": extraTwin.id },
+      {
+        ...body("PRUEBA · Club nuevo"),
+        treatments: [{ name: "Limpieza", priceEuro: 40, pointsAllotted: 40 }]
+      }
+    );
+  const patchReal = () =>
+    call(
+      "PATCH",
+      `/templates/${realTemplateId}`,
+      { ...session(c.real.id), "x-clinic-id": c.real.id },
+      body("Club real")
+    );
+
+  it("PATCH in demo creates no Google class and still records Apple's", async () => {
+    setStatus("demo");
+
+    const response = await patchTwin();
+
+    expect(response.status).toBe(200);
+    expect(googleProvisions()).toEqual([]);
+    expect(appleProvisions()).toHaveLength(1);
+    expect((await classesOf(twinTemplateId)).map((row) => row.provider)).toEqual([
+      WalletProviderType.APPLE
+    ]);
+  });
+
+  it("POST in demo creates no Google class and still records Apple's", async () => {
+    setStatus("demo");
+
+    const response = await postTwin();
+
+    expect(response.status).toBe(201);
+
+    const template = await db.clinicTemplate.findUniqueOrThrow({
+      where: { clinicId: extraTwin.id }
+    });
+
+    expect(googleProvisions()).toEqual([]);
+    expect(appleProvisions()).toMatchObject([{ templateId: template.id }]);
+    expect((await classesOf(template.id)).map((row) => row.provider)).toEqual([
+      WalletProviderType.APPLE
+    ]);
+    expect(template.status).toBe("ACTIVE");
+  });
+
+  it("PATCH and POST in live create the Google class from the twin's own template id", async () => {
+    setStatus("live");
+
+    expect((await patchTwin()).status).toBe(200);
+    expect(googleProvisions()).toMatchObject([{ templateId: twinTemplateId }]);
+
+    const klass = await db.walletClass.findFirstOrThrow({
+      where: { clinicTemplateId: twinTemplateId, provider: WalletProviderType.GOOGLE }
+    });
+
+    expect(klass.externalClassId).toContain(twinTemplateId);
+    expect(klass.externalClassId).not.toContain(realTemplateId);
+
+    calls.length = 0;
+
+    expect((await postTwin()).status).toBe(201);
+
+    const template = await db.clinicTemplate.findUniqueOrThrow({
+      where: { clinicId: extraTwin.id }
+    });
+
+    expect(googleProvisions()).toMatchObject([{ templateId: template.id }]);
+    expect((await classesOf(template.id)).map((row) => row.provider).sort()).toEqual(
+      [WalletProviderType.APPLE, WalletProviderType.GOOGLE].sort()
+    );
+  });
+
+  it.each(["demo", "live"] as const)(
+    "a real clinic's template save in %s provisions Google as before",
+    async (status) => {
+      setStatus(status);
+
+      expect((await patchReal()).status).toBe(200);
+      expect(googleProvisions()).toMatchObject([{ templateId: realTemplateId }]);
+      expect(appleProvisions()).toMatchObject([{ templateId: realTemplateId }]);
+      expect((await classesOf(realTemplateId)).map((row) => row.provider).sort()).toEqual(
+        [WalletProviderType.APPLE, WalletProviderType.GOOGLE].sort()
+      );
+    }
+  );
+
+  it("a Google-only deployment in demo cannot issue a sandbox pass: the existing no-provider error", async () => {
+    setStatus("demo");
+    registryMode.googleOnly = true;
+
+    try {
+      const member = await db.member.create({
+        data: {
+          clinicId: c.twin.id,
+          name: "Solo Google",
+          consentMarketing: false,
+          consentSource: "test"
+        }
+      });
+      const response = await call(
+        "POST",
+        staffPath("twin", `/members/${member.id}/pass`),
+        staffSession("twin")
+      );
+
+      expect(response.status).toBe(503);
+      expect(response.body?.code).toBe("WALLET_NOT_CONFIGURED");
+      expect(calls).toEqual([]);
+    } finally {
+      registryMode.googleOnly = false;
+    }
   });
 });
