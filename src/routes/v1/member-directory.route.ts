@@ -3,9 +3,16 @@ import { z } from "zod";
 
 import {
   ClinicNotFoundError,
+  MemberNotFoundError,
   MembershipValidationError
 } from "../../common/errors/membership.errors";
 import { asyncHandler } from "../../common/middleware/async-handler";
+import {
+  assertClinicIdInScope,
+  assertMemberInCallerClinic,
+  scopeOptions,
+  type ScopeLookup
+} from "../../common/middleware/sandbox-scope";
 import { createRequireStaffKey } from "../../common/middleware/staff-key";
 import { config } from "../../config/env";
 import { memberUpdateSchema } from "../../modules/members/membership.schema";
@@ -14,8 +21,15 @@ import type { CardRef } from "../../wallet/engine/wallet-pass-provider.interface
 
 export interface MemberDirectoryRouterDeps {
   directory: MemberDirectoryService;
-  /** Resolves a public clinic slug to its id, or null when there is no such clinic. */
+  /** Resolves a clinic slug (or id) to its id for staff, or null when there is no such clinic. */
   clinicIdForSlug: (slug: string) => Promise<string | null>;
+  /**
+   * For the sandbox scope check of the routes that name the clinic by ?clinicId= or the member
+   * by id. The /clinics/:slug routes are checked by the scope middleware instead.
+   */
+  scope: ScopeLookup;
+  staffKey?: string;
+  failClosed?: boolean;
   revokeMemberCard: (ref: CardRef) => Promise<boolean>;
   /** Queues a wallet re-sync; best effort, so an edit never fails over the wallet queue. */
   syncMemberCard: (memberId: string) => void;
@@ -86,7 +100,16 @@ const sendMemberPage = async (
  */
 export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Router => {
   const router = Router();
-  const requireStaff = createRequireStaffKey(config.STAFF_API_KEY);
+  const scope = scopeOptions(deps, config.STAFF_API_KEY);
+  const requireStaff = createRequireStaffKey(scope.staffKey);
+  const clinicIdInScope = (req: Parameters<typeof assertClinicIdInScope>[0], clinicId: string) =>
+    assertClinicIdInScope(
+      req,
+      clinicId,
+      deps.scope,
+      scope,
+      () => new ClinicNotFoundError(clinicId)
+    );
 
   router.get(
     "/members",
@@ -94,6 +117,7 @@ export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Ro
     asyncHandler(async (req, res) => {
       const { clinicId, q, tier, limit, offset } = parse(listQuery, req.query);
 
+      await clinicIdInScope(req, clinicId);
       await sendMemberPage(res, deps.directory, { clinicId, query: q, tier, limit, offset });
     })
   );
@@ -106,7 +130,20 @@ export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Ro
     "/members/:memberId",
     requireStaff,
     asyncHandler(async (req, res) => {
-      res.json(await deps.directory.get(req.params.memberId));
+      const { memberId } = req.params;
+      const clinic = await deps.scope.clinicOfMember(memberId);
+
+      // An unknown member is the directory's own 404, as before.
+      if (clinic) {
+        assertMemberInCallerClinic(
+          req,
+          { id: memberId, clinic },
+          scope,
+          () => new MemberNotFoundError(memberId)
+        );
+      }
+
+      res.json(await deps.directory.get(memberId));
     })
   );
 
@@ -211,6 +248,7 @@ export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Ro
     asyncHandler(async (req, res) => {
       const { clinicId } = parse(clinicQuery, req.query);
 
+      await clinicIdInScope(req, clinicId);
       res.json(await deps.treatmentsFor(clinicId));
     })
   );

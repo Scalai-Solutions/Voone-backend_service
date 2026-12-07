@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import {
   OnboardingProgramStatus,
   Prisma,
@@ -9,6 +9,11 @@ import { z } from "zod";
 
 import { MembershipValidationError } from "../../common/errors/membership.errors";
 import { asyncHandler } from "../../common/middleware/async-handler";
+import {
+  assertClinicInScope,
+  prismaScopeLookup,
+  scopeOptions
+} from "../../common/middleware/sandbox-scope";
 import { createRequireStaffKey } from "../../common/middleware/staff-key";
 import { config } from "../../config/env";
 import { prisma } from "../../infrastructure/database/prisma-client";
@@ -762,13 +767,46 @@ const assertCanActivate = (clinic: AdminClinicSummaryInput): void => {
   }
 };
 
+class HiddenClinic extends Error {}
+
+/**
+ * The sandbox scope check for the by-id admin routes, which serve two callers. A Voone admin
+ * (`x-actor-role: voone_admin`, set by the admin portal's proxy) may look at any clinic,
+ * a twin included, with no sandbox header: admins cannot enter a sandbox, so their requests
+ * never carry one. Anyone else is a clinic's own session (Settings › Información del centro)
+ * and follows the same rules as every clinic route: false means "answer as for an unknown
+ * clinic", and a session that does not match the clinic is refused with a 403.
+ */
+const visibleToCaller = async (req: Request, clinicId: string): Promise<boolean> => {
+  if (req.header("x-actor-role") === "voone_admin") return true;
+
+  const clinic = await prismaScopeLookup(prisma).clinicById(clinicId);
+
+  if (!clinic) return true;
+
+  try {
+    assertClinicInScope(
+      req,
+      clinic,
+      scopeOptions({}, config.STAFF_API_KEY),
+      () => new HiddenClinic()
+    );
+
+    return true;
+  } catch (error) {
+    if (error instanceof HiddenClinic) return false;
+
+    throw error;
+  }
+};
+
 adminClinicsRouter.patch(
   "/admin/clinics/:clinicId",
   createRequireStaffKey(config.STAFF_API_KEY),
   asyncHandler(async (req, res) => {
     const clinic = await prisma.clinic.findUnique({ where: { id: req.params.clinicId } });
 
-    if (!clinic) {
+    if (!clinic || !(await visibleToCaller(req, clinic.id))) {
       res.status(404).json({ message: "Clinic not found" });
       return;
     }
@@ -951,7 +989,7 @@ adminClinicsRouter.get(
   asyncHandler(async (req, res) => {
     const clinic = await getAdminClinicSafe(req.params.clinicId);
 
-    if (!clinic) {
+    if (!clinic || !(await visibleToCaller(req, req.params.clinicId))) {
       res.status(404).json({ message: "Clinic not found" });
       return;
     }

@@ -26,7 +26,7 @@ import {
 import { clientIp } from "../../common/utils/client-ip";
 import { config } from "../../config/env";
 import { prisma } from "../../infrastructure/database/prisma-client";
-import { findClinicBySlug } from "../../modules/clinics/clinic.service";
+import { findClinicBySlug, findClinicForStaff } from "../../modules/clinics/clinic.service";
 import { billing } from "./billing.module";
 import { withMemberCode } from "../../modules/members/member-code";
 import { OnboardingError } from "../../modules/onboarding/onboarding.service";
@@ -461,7 +461,7 @@ membersRouter.post(
   "/clinics/:slug/members/pass",
   requireStaff,
   asyncHandler(async (req, res) => {
-    const clinic = await findClinicBySlug(prisma, req.params.slug);
+    const clinic = await findClinicForStaff(prisma, req.params.slug);
     const parsed = staffMemberSchema.safeParse(req.body);
 
     if (!parsed.success) {
@@ -547,7 +547,7 @@ membersRouter.post(
   "/clinics/:slug/members/:memberId/pass",
   requireStaff,
   asyncHandler(async (req, res) => {
-    const clinic = await findClinicBySlug(prisma, req.params.slug);
+    const clinic = await findClinicForStaff(prisma, req.params.slug);
     const member = await findMemberForSummary(req.params.memberId);
 
     if (member.clinicId !== clinic.id || member.erasedAt) {
@@ -564,7 +564,7 @@ membersRouter.post(
   "/clinics/:slug/members/:memberId/pass/email",
   requireStaff,
   asyncHandler(async (req, res) => {
-    const clinic = await findClinicBySlug(prisma, req.params.slug);
+    const clinic = await findClinicForStaff(prisma, req.params.slug);
     const member = await findMemberForSummary(req.params.memberId);
 
     if (member.clinicId !== clinic.id || member.erasedAt) {
@@ -596,7 +596,7 @@ membersRouter.get(
   "/clinics/:slug/members/lookup",
   requireStaff,
   asyncHandler(async (req, res) => {
-    const clinic = await findClinicBySlug(prisma, req.params.slug);
+    const clinic = await findClinicForStaff(prisma, req.params.slug);
     const parsed = codeSchema.safeParse(typeof req.query.code === "string" ? req.query.code : "");
 
     if (!parsed.success) {
@@ -618,7 +618,7 @@ membersRouter.post(
   "/clinics/:slug/members/:memberId/points",
   requireStaff,
   asyncHandler(async (req, res) => {
-    const clinic = await findClinicBySlug(prisma, req.params.slug);
+    const clinic = await findClinicForStaff(prisma, req.params.slug);
     const parsed = creditSchema.safeParse(req.body);
 
     if (!parsed.success) {
@@ -755,7 +755,8 @@ membersRouter.post(
   asyncHandler(async (req, res) => {
     // The clinic is resolved before the body is validated: an unknown slug is a 404
     // whatever was submitted, and there is no point reporting field errors for a clinic
-    // that does not exist.
+    // that does not exist. The PUBLIC resolver, even for a staff entry: a sandbox twin is never
+    // signed up to from here (staff add test members through /members/pass).
     const clinic = await findClinicBySlug(prisma, req.params.slug);
 
     const parsed = membershipSignupSchema.safeParse(req.body);

@@ -26,7 +26,9 @@ import {
   createTreatmentCatalogue,
   scanScreenTreatments
 } from "../../modules/treatments/treatment-catalogue.service";
-import { findClinicBySlug } from "../../modules/clinics/clinic.service";
+import { findClinicForStaff } from "../../modules/clinics/clinic.service";
+import { ClinicNotFoundError } from "../../common/errors/membership.errors";
+import { createSandboxScope, prismaScopeLookup } from "../../common/middleware/sandbox-scope";
 import { PrismaBillingGuard } from "../../modules/billing/billing.guard";
 import { billing } from "./billing.module";
 import { createBillingRouter } from "./billing.route";
@@ -88,8 +90,17 @@ import { walletTestRouter } from "./wallet-test.route";
 
 export const v1Router = Router();
 const notificationService = sharedNotificationService(prisma);
+const scopeLookup = prismaScopeLookup(prisma);
 
 v1Router.use(healthRouter);
+
+/**
+ * The sandbox scope check, ahead of EVERY router, for every `/clinics/:slug/*` (or `:clinicId`)
+ * route: a twin is visible only to its own sandbox session, and a sandbox session reaches no
+ * real clinic. Mounted here once, first, so a clinic route added later is covered without
+ * anyone remembering to. See sandbox-scope.ts for the rules.
+ */
+v1Router.use("/clinics/:slug", createSandboxScope({ db: prisma, staffKey: config.STAFF_API_KEY }));
 v1Router.use(adminClinicsRouter);
 v1Router.use(
   createAdminNotificationsRouter({
@@ -116,7 +127,7 @@ v1Router.use(
   createImagesRouter({
     staffKey: config.STAFF_API_KEY,
     storage: buildImageStorage(config),
-    findClinic: (slug) => findClinicBySlug(prisma, slug)
+    findClinic: (slug) => findClinicForStaff(prisma, slug)
   })
 );
 
@@ -203,14 +214,7 @@ if (pointsService) {
       points: pointsService,
       // Resolved from the member rather than trusted from the body: a staff caller must
       // not be able to attribute a movement to a clinic that is not the member's.
-      clinicOfMember: async (memberId) => {
-        const member = await prisma.member.findUnique({
-          where: { id: memberId },
-          select: { clinicId: true, erasedAt: true }
-        });
-
-        return member && !member.erasedAt ? member.clinicId : null;
-      },
+      clinicOfMember: scopeLookup.clinicOfMember,
       // At a clinic on a programme, points come from recorded visits, not from typing.
       usesProgram: (clinicId) => hasActiveProgram(prisma, clinicId)
     })
@@ -248,7 +252,7 @@ v1Router.use(
         )
       : undefined,
     rewards: new RewardService(prisma, undefined, pointsService ?? undefined),
-    findClinic: (slug) => findClinicBySlug(prisma, slug),
+    findClinic: (slug) => findClinicForStaff(prisma, slug),
     clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0
   })
 );
@@ -262,7 +266,7 @@ v1Router.use(
   createBillingRouter({
     service: billing?.service ?? null,
     guard: billing?.guard ?? new PrismaBillingGuard(prisma),
-    findClinic: (slug) => findClinicBySlug(prisma, slug),
+    findClinic: (slug) => findClinicForStaff(prisma, slug),
     clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0
   })
 );
@@ -270,7 +274,7 @@ v1Router.use(
 v1Router.use(
   createTreatmentsRouter({
     catalogue: createTreatmentCatalogue(prisma),
-    findClinic: (slug) => findClinicBySlug(prisma, slug)
+    findClinic: (slug) => findClinicForStaff(prisma, slug)
   })
 );
 
@@ -291,7 +295,7 @@ v1Router.use(
       listForMember: (clinicId, memberId) => listForMember(prisma, clinicId, memberId),
       cancel: (clinicId, memberId, bonoId) => cancelMemberBono(prisma, clinicId, memberId, bonoId)
     },
-    findClinic: (slug) => findClinicBySlug(prisma, slug),
+    findClinic: (slug) => findClinicForStaff(prisma, slug),
     clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0
   })
 );
@@ -319,7 +323,7 @@ v1Router.use(
         frontendUrl: config.FRONTEND_URL
       })
     }),
-    findClinic: (slug) => findClinicBySlug(prisma, slug),
+    findClinic: (slug) => findClinicForStaff(prisma, slug),
     clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0
   })
 );
@@ -431,20 +435,25 @@ v1Router.use(
       // The next pass issue or sync picks the change up either way.
       void walletSyncQueue?.enqueueMemberSync(memberId);
     },
+    // The staff resolver: a twin is inactive by design, and the scope middleware has already
+    // refused any request to it that is not its own sandbox session.
     clinicIdForSlug: async (slug) => {
-      const clinic = await prisma.clinic.findFirst({
-        where: { slug, isActive: true },
-        select: { id: true }
-      });
+      try {
+        return (await findClinicForStaff(prisma, slug)).id;
+      } catch (error) {
+        if (error instanceof ClinicNotFoundError) return null;
 
-      return clinic?.id ?? null;
+        throw error;
+      }
     },
+    scope: scopeLookup,
     treatmentsFor: (clinicId) => scanScreenTreatments(prisma, clinicId)
   })
 );
 
 v1Router.use(
   createDashboardRouter({
+    scope: scopeLookup,
     dashboard: new DashboardService(
       prisma,
       () => {

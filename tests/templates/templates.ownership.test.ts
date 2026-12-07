@@ -20,6 +20,8 @@ vi.mock("../../src/modules/templates/templates.repository", () => ({
 
 vi.mock("../../src/infrastructure/database/prisma-client", () => ({
   prisma: {
+    // The sandbox scope check looks the clinic up; these clinics are real ones.
+    clinic: { findUnique: vi.fn(async () => null) },
     member: { count: vi.fn(async () => 0) },
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
       fn({ templateChange: { create: vi.fn() } })

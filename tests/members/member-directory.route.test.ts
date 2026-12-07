@@ -71,6 +71,10 @@ const buildApp = () => {
     createMemberDirectoryRouter({
       directory,
       clinicIdForSlug: async (slug) => (slug === "aurea" ? CLINIC : null),
+      scope: {
+        clinicById: async (id) => ({ id, isSandbox: false }),
+        clinicOfMember: async () => null
+      },
       revokeMemberCard: async () => true,
       syncMemberCard: () => undefined,
       treatmentsFor: async (clinicId) => {
