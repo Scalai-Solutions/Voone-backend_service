@@ -295,6 +295,9 @@ describe("refused in a sandbox: nothing written, no mail", () => {
 
     expect(control.status).toBe(201);
     expect(await db.changeRequest.count({ where: { clinicId: c.real.id } })).toBe(1);
+    // The real ticket's mail is sent in the background: wait for it here, so it cannot land in the
+    // next test's (freshly emptied) spy and read as a sandbox mail on a loaded machine.
+    await vi.waitFor(() => expect(sendgrid.length).toBeGreaterThan(0));
   });
 
   it("creating a team user sends no setup mail and writes no user or token", async () => {
