@@ -1,10 +1,10 @@
-import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 
 import { Prisma, PrismaClient, WalletProviderType, WalletSyncStatus } from "@prisma/client";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { providerCalls, type ProviderCall } from "./isolation-fakes";
+import { closeServer, listenLoopback } from "../helpers/loopback";
 
 /**
  * Task 8: the backend isolation acceptance test of "Modo prueba" (spec, "Acceptance test" and
@@ -254,24 +254,36 @@ const drain = async (): Promise<void> => {
 let server: Server;
 let base = "";
 
-/** Every request that tried to leave the machine. SendGrid is answered 202, anything else 503. */
+/**
+ * Every request that tried to leave the machine. None ever does: SendGrid is answered 202 here,
+ * anything else 503. Outside the positive control's window (`allowOutbound`), a request is also
+ * an UNEXPECTED one, which fails the test it happened in (afterEach) or the file (afterAll).
+ */
 const outbound: Array<{ url: string; body: string }> = [];
+const unexpectedOutbound: string[] = [];
+let allowOutbound = false;
 const realFetch = globalThis.fetch;
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * Installed ONCE for the whole file (beforeAll to afterAll), not as a per-test spy: `restoreMocks`
+ * undoes spies after each test, and background work that fired between two tests would then have
+ * reached the real `fetch`, unseen.
+ */
+const guardedFetch: typeof fetch = async (input, init) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+
+  if (LOCAL_HOSTS.has(new URL(url).hostname)) return realFetch(input, init);
+
+  outbound.push({ url, body: String(init?.body ?? "") });
+  if (!allowOutbound) unexpectedOutbound.push(url);
+
+  return url.includes("api.sendgrid.com")
+    ? new Response(null, { status: 202 })
+    : new Response("blocked by the isolation test", { status: 503 });
+};
 
 beforeEach(() => {
-  // restoreMocks (vitest.config) undoes spies after every test, so they are installed before each.
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-
-    if (url.startsWith("http://127.0.0.1:")) return realFetch(input, init);
-
-    outbound.push({ url, body: String(init?.body ?? "") });
-
-    return url.includes("api.sendgrid.com")
-      ? new Response(null, { status: 202 })
-      : new Response("blocked by the isolation test", { status: 503 });
-  });
-
   const warn = console.warn.bind(console);
 
   vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
@@ -1146,23 +1158,10 @@ beforeAll(async () => {
 
   const app = buildApp();
 
-  await new Promise<void>((resolve) => {
-    // The wildcard address, as every other test server binds: a server bound to 127.0.0.1 alone
-    // can share a port number with another file's wildcard server and take its requests.
-    server = app.listen(0, resolve);
-  });
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  // Bound to ::1 specifically (see loopback.ts): no other test process can answer its requests.
+  ({ server, origin: base } = await listenLoopback(app));
 
-  // The spies are installed per test; seeding runs here, so install them for it too.
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-
-    if (url.startsWith("http://127.0.0.1:")) return realFetch(input, init);
-
-    outbound.push({ url, body: String(init?.body ?? "") });
-
-    return new Response(null, { status: url.includes("api.sendgrid.com") ? 202 : 503 });
-  });
+  globalThis.fetch = guardedFetch;
 
   real = await seedReal();
 
@@ -1181,12 +1180,23 @@ beforeAll(async () => {
   await clinicReads(real);
   await clinicReads(bystander);
   await drain();
-  vi.restoreAllMocks();
+  expect(unexpectedOutbound, "requests that tried to leave the machine while seeding").toEqual([]);
 }, 120_000);
+
+// Every test ends with the app's background work finished, and nothing having tried to leave.
+afterEach(async () => {
+  await drain();
+  expect(unexpectedOutbound, "requests that tried to leave the machine").toEqual([]);
+});
 
 afterAll(async () => {
   await drain().catch(() => undefined);
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  globalThis.fetch = realFetch;
+  await closeServer(server);
+
+  if (unexpectedOutbound.length > 0) {
+    throw new Error(`requests tried to leave the machine: ${unexpectedOutbound.join(", ")}`);
+  }
   await clean();
   await db.templatePreset.deleteMany({ where: { name: `${PREFIX}-preset` } });
   await db.$disconnect();
@@ -1365,6 +1375,8 @@ describe("isolation: a sandbox session never reaches the real clinic, and the re
 
   it("positive controls: the fakes and the mail spy do see real traffic", async () => {
     outbound.length = 0;
+    // The one window where a (stubbed) send is expected: a real clinic's ticket mails Voone.
+    allowOutbound = true;
     const mark = providerCalls.length;
     const member = await staffCreate(control, false, {
       name: "Control Persona",
@@ -1386,6 +1398,7 @@ describe("isolation: a sandbox session never reaches the real clinic, and the re
 
     expect(ticket.status, JSON.stringify(ticket.body)).toBe(201);
     await drain();
+    allowOutbound = false;
     expect(outbound.some((o) => o.url.includes("api.sendgrid.com"))).toBe(true);
   });
 
@@ -1731,6 +1744,51 @@ describe("isolation: a sandbox session never reaches the real clinic, and the re
   // Each table below collects every request that was NOT refused into one list, so one run shows
   // every leak at once rather than the first only.
 
+  /**
+   * Every admin route that names a clinic (in its path under any prefix, or in `?clinicId=`), sent
+   * with the given session: each must be the scope check's own 403, not a 404 or a role refusal,
+   * so the assertion proves the /admin scope middleware itself refused it.
+   */
+  const adminClinicRoutes = (clinicId: string): Array<[string, string, unknown?]> => [
+    ["GET", `/admin/clinics/${clinicId}`],
+    ["PATCH", `/admin/clinics/${clinicId}`, { name: "Hackeado" }],
+    ["DELETE", `/admin/clinics/${clinicId}`],
+    ["POST", `/admin/clinics/${clinicId}/activate`],
+    ["GET", `/admin/clinics/${clinicId}/billing`],
+    ["POST", `/admin/clinics/${clinicId}/billing/invites`, {}],
+    ["GET", `/admin/clinics/${clinicId}/change-requests`],
+    ["POST", `/admin/clinics/${clinicId}/credentials/share`],
+    ["GET", `/admin/clinics/${clinicId}/onboarding/catalog`],
+    ["GET", `/admin/clinics/${clinicId}/onboarding/bonos`],
+    ["GET", `/admin/clinics/${clinicId}/onboarding/programs`],
+    ["GET", `/admin/clinics/${clinicId}/onboarding/perk-values`],
+    [
+      "PUT",
+      `/admin/clinics/${clinicId}/onboarding/perk-values`,
+      { diag: 1, mejora: 1, sorpresa: 1 }
+    ],
+    ["GET", `/admin/clinics/${clinicId}/onboarding/prize-status`],
+    ["GET", `/admin/clinics/${clinicId}/onboarding/recalibration`],
+    ["GET", `/admin/notifications/clinics/${clinicId}`],
+    ["GET", `/Admin/Notifications/Clinics/${clinicId}`],
+    ["GET", `/ADMIN/CLINICS/${clinicId}/onboarding/perk-values`],
+    ["GET", `/admin/change-requests?clinicId=${clinicId}`]
+  ];
+
+  const expectAdminScopeRefusals = async (clinicId: string, headers: Headers) => {
+    const wrong: string[] = [];
+
+    for (const [method, path, body] of adminClinicRoutes(clinicId)) {
+      const res = await call(method, path, headers, body);
+
+      if (res.status !== 403 || res.body?.code !== "CLINIC_SCOPE_MISMATCH") {
+        wrong.push(`${method} ${path} -> ${res.status} ${JSON.stringify(res.body).slice(0, 120)}`);
+      }
+    }
+
+    expect(wrong, "admin routes naming a clinic, not refused by the scope check").toEqual([]);
+  };
+
   it("from the sandbox session: every write aimed at the real clinic is refused", async () => {
     const sb = session(twin.id, true);
     const ana = real.members.ana.id;
@@ -1937,6 +1995,21 @@ describe("isolation: a sandbox session never reaches the real clinic, and the re
     // One list, so every leak shows at once rather than the first only.
     expect(outcomes, "requests from the sandbox session that were NOT refused").toEqual([]);
 
+    // Every admin route naming the REAL clinic, and (except the twin's own /admin/clinics/<id>
+    // routes, which Settings uses) the twin itself under any other prefix.
+    await expectAdminScopeRefusals(real.id, sb);
+    for (const path of [
+      `/admin/notifications/clinics/${twin.id}`,
+      `/admin/change-requests?clinicId=${twin.id}`,
+      "/admin/overview",
+      "/admin/clinics"
+    ]) {
+      const res = await call("GET", path, sb);
+
+      expect(res.status, path).toBe(403);
+      expect(res.body?.code, path).toBe("CLINIC_SCOPE_MISMATCH");
+    }
+
     // A BONO visit with a real plan id and a redeem with a real visit id: if the route answered at
     // all, nothing of the real clinic may have moved (the S0 comparison below checks the rows).
     await drain();
@@ -2068,6 +2141,9 @@ describe("isolation: a sandbox session never reaches the real clinic, and the re
     }
 
     expect(outcomes, "requests at the twin that were NOT refused").toEqual([]);
+    // The real session, and the bare staff key, on every admin route naming the twin.
+    await expectAdminScopeRefusals(twin.id, rs);
+    await expectAdminScopeRefusals(twin.id, STAFF);
     await drain();
     expect(await clinicRows(twin.id)).toEqual(before);
   });
