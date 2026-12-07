@@ -36,7 +36,7 @@ const buildApp = (
     createMemberPassRouter({
       issuer,
       memberForClaim: async () => (options.claim === undefined ? "m-claim" : options.claim),
-      memberExists: async (id) => id !== "m-gone",
+      clinicOfMember: async (id) => (id === "m-gone" ? null : { id: "clinic-1", isSandbox: false }),
       recordAppleDownload
     })
   );

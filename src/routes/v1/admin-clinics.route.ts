@@ -15,6 +15,7 @@ import {
   scopeOptions
 } from "../../common/middleware/sandbox-scope";
 import { createRequireStaffKey } from "../../common/middleware/staff-key";
+import { SandboxBlockedError } from "../../modules/sandbox/sandbox.errors";
 import { config } from "../../config/env";
 import { prisma } from "../../infrastructure/database/prisma-client";
 import {
@@ -769,6 +770,9 @@ const assertCanActivate = (clinic: AdminClinicSummaryInput): void => {
 
 class HiddenClinic extends Error {}
 
+const isSandboxClinic = async (clinicId: string): Promise<boolean> =>
+  (await prismaScopeLookup(prisma).clinicById(clinicId))?.isSandbox ?? false;
+
 /**
  * The sandbox scope check for the by-id admin routes, which serve two callers. A Voone admin
  * (`x-actor-role: voone_admin`, set by the admin portal's proxy) may look at any clinic,
@@ -826,6 +830,10 @@ adminClinicsRouter.patch(
     const requestedActive = typeof req.body?.isActive === "boolean" ? req.body.isActive : undefined;
     const voonePlan = isVooneAdmin ? requestedPlan : undefined;
     const isActive = isVooneAdmin ? requestedActive : undefined;
+
+    // A twin is never live: code that checks only isActive (the dispatcher, automations, billing)
+    // would treat it as a real centre. Refused whole, so no field sent alongside is saved.
+    if (clinic.isSandbox && isActive === true) throw new SandboxBlockedError();
     const ignoredFields = isVooneAdmin
       ? []
       : [
@@ -917,6 +925,9 @@ adminClinicsRouter.post(
       return;
     }
 
+    // A twin is never activated, even if something already marked it active.
+    if (await isSandboxClinic(clinic.id)) throw new SandboxBlockedError();
+
     // Activating a centre that is already live is a no-op, whatever its card holds now.
     if (!clinic.isActive) {
       assertCanActivate(clinic);
@@ -939,6 +950,9 @@ adminClinicsRouter.delete(
       res.status(404).json({ message: "Clinic not found" });
       return;
     }
+
+    // A twin goes only through the sandbox reset path (Task 4/6), never this hard delete.
+    if (clinic.isSandbox) throw new SandboxBlockedError();
 
     /**
      * Every table holding a non-cascading foreign key to Member or Clinic must be cleared

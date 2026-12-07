@@ -392,14 +392,7 @@ if (config.CARD_REDEMPTION_SECRET) {
         }
       ),
       memberForClaim: (token) => new PrismaPassClaimService(prisma).resolve(token),
-      memberExists: async (memberId) => {
-        const member = await prisma.member.findUnique({
-          where: { id: memberId },
-          select: { erasedAt: true }
-        });
-
-        return Boolean(member && !member.erasedAt);
-      },
+      clinicOfMember: scopeLookup.clinicOfMember,
       recordAppleDownload: (memberId) =>
         recordAppleDownload(new PrismaPassDeviceRepository(prisma), memberId)
     })
