@@ -158,9 +158,12 @@ export const prismaScopeLookup = (db: PrismaClient): ScopeLookup => ({
  * routers that name it `:clinicId` are reached through the same mount). Mounted once in
  * routes/v1/index.ts ahead of every router, so no clinic route can be added without it.
  *
- * An unknown or malformed key, and an inactive real clinic, go on to the route, which answers
- * them exactly as before. A hidden twin gets the route's own ClinicNotFoundError, so the
- * answer is byte for byte the one an unknown clinic gets.
+ * An unknown or malformed key goes on to the route, which answers it exactly as before. Every
+ * clinic the key resolves to, an inactive real one included, is checked: with no scope headers,
+ * or its own, an inactive clinic passes and the route answers it as before (a 404 on the staff
+ * routes); with a sandbox session's or another clinic's headers it is refused. A hidden twin gets
+ * the route's own ClinicNotFoundError, so the answer is byte for byte the one an unknown clinic
+ * gets.
  */
 export const createSandboxScope = (
   options: { db: PrismaClient } & Partial<SandboxScopeOptions>
@@ -175,7 +178,9 @@ export const createSandboxScope = (
 
     findClinicScope(options.db, key)
       .then((clinic) => {
-        if (clinic && (clinic.isActive || clinic.isSandbox)) {
+        // Every resolved clinic, active or not: a sandbox session (or another clinic's) is
+        // refused at an inactive real clinic too, rather than left to the route's 404.
+        if (clinic) {
           assertClinicInScope(req, clinic, resolved, () => new ClinicNotFoundError(key));
         }
 
@@ -194,18 +199,60 @@ export const createSandboxScope = (
 const OWN_TWIN_PATH = /^\/clinics\/[^/]+/i;
 const CLINIC_SEGMENT = /\/clinics\/([^/]+)/gi;
 
-/** Every clinic id an admin request names: path segments and `?clinicId=` (one or many). */
+/** The decoded value, or null for a malformed escape. `+` is a space in a query string. */
+const decodeOrNull = (raw: string, plusIsSpace = false): string | null => {
+  try {
+    return decodeURIComponent(plusIsSpace ? raw.replace(/\+/g, " ") : raw);
+  } catch {
+    return null;
+  }
+};
+
+/** `clinicId`, `clinicId[]`, `clinicId[0]`: every spelling the query parser reads as one. */
+const CLINIC_ID_KEY = /^clinicid(\[[^\]]*\])?$/i;
+
+/**
+ * Whether a `clinicId` in the RAW query string fails to decode. The parsed `req.query` cannot
+ * tell: the query parser keeps a malformed escape as its literal text (`?clinicId=%zz` arrives
+ * as "%zz"), which no clinic matches, so the request would pass as if it named an unknown one.
+ */
+const malformedClinicIdQuery = (req: Request): boolean => {
+  const at = req.originalUrl.indexOf("?");
+
+  if (at === -1) return false;
+
+  return req.originalUrl
+    .slice(at + 1)
+    .split("&")
+    .some((pair) => {
+      const eq = pair.indexOf("=");
+      const rawKey = eq === -1 ? pair : pair.slice(0, eq);
+      const rawValue = eq === -1 ? "" : pair.slice(eq + 1);
+      const key = decodeOrNull(rawKey, true);
+
+      // A key that does not decode is refused when it could be a clinicId at all.
+      if (key === null) return /^clinicid/i.test(rawKey);
+
+      return CLINIC_ID_KEY.test(key) && decodeOrNull(rawValue, true) === null;
+    });
+};
+
+/**
+ * Every clinic id an admin request names: path segments and `?clinicId=` (one or many). Null
+ * when any of them is malformed: a clinic the check cannot name is refused, never skipped, so
+ * the answer does not rest on Express rejecting the same escape later.
+ */
 const clinicIdsNamed = (req: Request): string[] | null => {
   const ids: string[] = [];
 
   for (const match of req.path.matchAll(CLINIC_SEGMENT)) {
-    try {
-      ids.push(decodeURIComponent(match[1]));
-    } catch {
-      // A malformed escape names no clinic it can be checked against.
-      return null;
-    }
+    const id = decodeOrNull(match[1]);
+
+    if (id === null) return null;
+    ids.push(id);
   }
+
+  if (malformedClinicIdQuery(req)) return null;
 
   const query = req.query.clinicId;
 
@@ -232,8 +279,10 @@ const clinicIdsNamed = (req: Request): string[] | null => {
  *   may look at any clinic, a twin included, as before. So a real clinic's session cannot reach
  *   its twin through an admin route either.
  *
- * An unknown clinic, or a malformed id, goes on to the route, which answers it as before, except
- * for a sandbox request, which has no business with any clinic but its own twin.
+ * An unknown clinic goes on to the route, which answers it as before, except for a sandbox
+ * request, which has no business with any clinic but its own twin. A clinic named with a
+ * malformed escape (in the path or in `?clinicId=`) is refused for EVERY caller, the admin portal
+ * included, before anything else: the check fails closed rather than relying on the route.
  */
 export const createAdminSandboxScope = (
   options: { lookup: Pick<ScopeLookup, "clinicById"> } & Partial<SandboxScopeOptions>
@@ -244,6 +293,15 @@ export const createAdminSandboxScope = (
   };
 
   return (req, _res, next) => {
+    const ids = clinicIdsNamed(req);
+
+    // First, for every caller, the admin portal included: see clinicIdsNamed.
+    if (ids === null) {
+      next(new ClinicScopeMismatchError());
+
+      return;
+    }
+
     const sandbox = req.header(SANDBOX_HEADER) !== undefined;
 
     if (sandbox && !OWN_TWIN_PATH.test(req.path)) {
@@ -258,9 +316,7 @@ export const createAdminSandboxScope = (
       return;
     }
 
-    const ids = clinicIdsNamed(req);
-
-    if (ids === null || ids.length === 0) {
+    if (ids.length === 0) {
       next(sandbox ? new ClinicScopeMismatchError() : undefined);
 
       return;

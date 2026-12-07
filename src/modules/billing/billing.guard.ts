@@ -42,8 +42,23 @@ export class PrismaBillingGuard implements BillingGuard {
     const [billing, live, clinic] = await Promise.all([
       this.prisma.clinicBilling.findUnique({ where: { clinicId } }),
       this.prisma.onboardingProgram.count({ where: { clinicId, status: "ACTIVO" } }),
-      this.prisma.clinic.findUnique({ where: { id: clinicId }, select: { isActive: true } })
+      this.prisma.clinic.findUnique({
+        where: { id: clinicId },
+        select: { isActive: true, isSandbox: true }
+      })
     ]);
+
+    // A "Modo prueba" twin bills nothing: it is never blocked, never shown a payment banner, and
+    // its status reads as "none" whatever its real clinic (or any stray row of its own) says.
+    // Its isActive is always false and it has no billing row, so the rule below would otherwise
+    // block the twin of every template-model clinic and tell staff a real business owes money.
+    if (clinic?.isSandbox) {
+      return {
+        billing: null,
+        established: true,
+        access: { allowed: true, banner: { kind: "none" } }
+      };
+    }
     // Already running before billing: a live programme, or simply active. Clinics on the older
     // template model have no programme, so a programme alone would switch them off. Provisioning
     // creates every new clinic inactive, so "active" never describes one still being set up.

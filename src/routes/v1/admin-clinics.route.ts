@@ -12,6 +12,7 @@ import { asyncHandler } from "../../common/middleware/async-handler";
 import {
   assertClinicInScope,
   prismaScopeLookup,
+  SANDBOX_HEADER,
   scopeOptions
 } from "../../common/middleware/sandbox-scope";
 import { createRequireStaffKey } from "../../common/middleware/staff-key";
@@ -113,6 +114,17 @@ const passwordSetupSchema = z
     path: ["confirmPassword"],
     message: "Las contraseñas no coinciden"
   });
+
+/**
+ * For the routes that change a USER, not a clinic (the password change, the token password
+ * setup). A twin has no users, so whoever such a request names is a real person, and a request
+ * from a "Modo prueba" session must not touch them. Refused on the header's mere presence, any
+ * value including empty (the safe direction), before anything is read or written. The frontend
+ * refuses first; this is the backend's own lock.
+ */
+const refuseSandboxRequest = (req: Request): void => {
+  if (req.header(SANDBOX_HEADER) !== undefined) throw new SandboxBlockedError();
+};
 
 const passwordChangeSchema = z
   .object({
@@ -549,6 +561,8 @@ adminClinicsRouter.post(
   "/auth/password",
   createRequireStaffKey(config.STAFF_API_KEY),
   asyncHandler(async (req, res) => {
+    refuseSandboxRequest(req);
+
     const parsed = passwordChangeSchema.safeParse(req.body);
 
     if (!parsed.success) {
@@ -705,6 +719,8 @@ adminClinicsRouter.get(
 adminClinicsRouter.post(
   "/auth/password-setup/:token",
   asyncHandler(async (req, res) => {
+    refuseSandboxRequest(req);
+
     const parsed = passwordSetupSchema.safeParse(req.body);
 
     if (!parsed.success) {
