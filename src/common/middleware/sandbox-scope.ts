@@ -185,7 +185,8 @@ export const createSandboxScope = (
   };
 };
 
-const ADMIN_CLINIC_PATH = /^\/clinics\/([^/]+)/;
+/** Case-insensitive, as Express's own routing is: `/Admin/Clinics/<id>` reaches the same routes. */
+const ADMIN_CLINIC_PATH = /^\/clinics\/([^/]+)/i;
 
 /**
  * The same rules for the Voone admin routes, mounted on `/admin`: the `/clinics/:slug` mount above
@@ -228,7 +229,16 @@ export const createAdminSandboxScope = (
       return;
     }
 
-    const clinicId = decodeURIComponent(match[1]);
+    let clinicId: string;
+
+    try {
+      clinicId = decodeURIComponent(match[1]);
+    } catch {
+      // A malformed escape names no clinic: the route answers it as it always did.
+      next(sandbox ? new ClinicScopeMismatchError() : undefined);
+
+      return;
+    }
 
     options.lookup
       .clinicById(clinicId)

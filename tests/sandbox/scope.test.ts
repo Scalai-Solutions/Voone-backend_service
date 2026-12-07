@@ -488,6 +488,36 @@ describe("admin clinic by id", () => {
     expect(res.body?.code).toBe(SCOPE_REFUSAL);
   });
 
+  it("holds the same rules on a path spelled in another case (Express matches it anyway)", async () => {
+    const body = { diag: 1, mejora: 1, sorpresa: 1 };
+    const before = await db.clinic.findUniqueOrThrow({ where: { id: c.twin.id } });
+
+    for (const path of [
+      `/Admin/Clinics/${c.twin.id}/onboarding/perk-values`,
+      `/ADMIN/CLINICS/${c.twin.id}/onboarding/perk-values`,
+      `/admin/Clinics/${c.twin.id}/onboarding/perk-values`
+    ]) {
+      const res = await call("PUT", path, session(c.real.id), body);
+
+      expect(res.status, `${path} ${JSON.stringify(res.body)}`).toBe(403);
+      expect(res.body?.code).toBe(SCOPE_REFUSAL);
+    }
+
+    expect(await db.clinic.findUniqueOrThrow({ where: { id: c.twin.id } })).toEqual(before);
+  });
+
+  it("leaves a malformed clinic id to the route, which answers it as it always did", async () => {
+    const path = "/admin/clinics/%E0%A4%A/onboarding/perk-values";
+    // The admin portal skips the check entirely, so its answer is the route's own.
+    const own = await call("GET", path, ADMIN);
+    const checked = await call("GET", path, STAFF);
+
+    expect(checked.status).toBe(own.status);
+    expect(checked.body).toEqual(own.body);
+    // A sandbox request has no business with a clinic it cannot even name.
+    expect((await call("GET", path, session(c.twin.id, true))).status).toBe(403);
+  });
+
   it("keeps the twin's own session on its own by-id routes, and the admin portal everywhere", async () => {
     expect(
       (
