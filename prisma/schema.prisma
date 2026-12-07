@@ -63,6 +63,21 @@ model Clinic {
   /// valued. Per clinic rather than per programme, because programmes get replaced.
   perkValues Json?
 
+  /// True for the "Modo prueba" twin of a real clinic: a private copy where staff try the product
+  /// with their own phone, never counted, listed or messaged as a clinic. Every cross-clinic list
+  /// and aggregate filters it out.
+  isSandbox Boolean @default(false)
+
+  /// On a twin, the real clinic it copies. Unique: a real clinic has at most one twin. RESTRICT,
+  /// so a real clinic cannot be deleted while its twin exists and the twin is never orphaned.
+  sandboxOfId String? @unique
+  sandboxOf   Clinic? @relation("ClinicSandbox", fields: [sandboxOfId], references: [id], onDelete: Restrict)
+  sandbox     Clinic? @relation("ClinicSandbox")
+
+  /// On a twin, which real programme version and card-template timestamp it was last copied from
+  /// (e.g. {programVersion, templateUpdatedAt}), so the copy can tell when the real clinic moved.
+  sandboxCopiedFrom Json?
+
   users                 User[]
   treatments            ClinicTreatment[]
   template              ClinicTemplate?

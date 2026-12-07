@@ -101,6 +101,13 @@ export default defineRailway(() => {
       // programme. Declared here because this file deletes any variable it does not name.
       ONBOARDING_GENERATOR: "v1",
 
+      // --- Sandbox twin ("Modo prueba") ---
+      // Off unless SANDBOX_ENABLED is "true". SANDBOX_CLINIC_IDS is an optional comma-separated
+      // allowlist for a pilot on some clinics first; empty means every clinic once enabled. Neither
+      // is a secret. Declared here because this file deletes any variable it does not name.
+      SANDBOX_ENABLED: "false",
+      SANDBOX_CLINIC_IDS: "",
+
       // --- Email (SendGrid) ---
       // Environment-specific, and the key is a secret, so preserved. Left undeclared, an apply
       // deletes them and password-setup, ticket and member-pass mail stops sending without an error.

@@ -25,6 +25,7 @@ const range = (values: number[]): string =>
 
 const main = async (): Promise<void> => {
   const clinics = await prisma.clinic.findMany({
+    where: { isSandbox: false },
     select: { id: true, slug: true },
     orderBy: { slug: "asc" }
   });

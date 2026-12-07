@@ -124,6 +124,11 @@ const delegateOf = (model: string): string => model.charAt(0).toLowerCase() + mo
  * back-relation (Clinic.members) points at the parent but holds no foreign key — and
  * Restrict and NoAction both refuse the parent's delete, while an unset onDelete is
  * NoAction, so only the two named actions are ever safe to omit.
+ *
+ * The one exception is the sandbox twin's link to its real clinic (Clinic.sandboxOf, relation
+ * "ClinicSandbox"): a clinic cannot be "deleted first" ahead of itself, and a twin owns a whole
+ * tree of data that a bare delete would not clear. The real clinic's delete wipes its twin
+ * through the sandbox service instead, and that has its own test there.
  */
 const dependantsThatBlock = (parent: string): string[] =>
   Prisma.dmmf.datamodel.models
@@ -134,6 +139,7 @@ const dependantsThatBlock = (parent: string): string[] =>
           !field.isList &&
           (field.relationFromFields?.length ?? 0) > 0 &&
           field.type === parent &&
+          field.relationName !== "ClinicSandbox" &&
           field.relationOnDelete !== "Cascade" &&
           field.relationOnDelete !== "SetNull"
       )

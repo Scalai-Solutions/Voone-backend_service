@@ -332,7 +332,8 @@ const adminClinicsQuerySchema = z.object({
 type AdminClinicsQuery = z.infer<typeof adminClinicsQuerySchema>;
 
 const adminClinicsWhere = (query: AdminClinicsQuery): Prisma.ClinicWhereInput => {
-  const clauses: Prisma.ClinicWhereInput[] = [];
+  // A sandbox twin is never a centre in Voone's own list, whatever the filters.
+  const clauses: Prisma.ClinicWhereInput[] = [{ isSandbox: false }];
 
   if (query.q) {
     clauses.push({
@@ -367,7 +368,7 @@ const adminClinicsWhere = (query: AdminClinicsQuery): Prisma.ClinicWhereInput =>
     });
   }
 
-  return clauses.length ? { AND: clauses } : {};
+  return { AND: clauses };
 };
 
 const listAdminClinics = (query: AdminClinicsQuery = { limit: 10, offset: 0 }) =>
@@ -506,7 +507,7 @@ const getAdminClinicSafe = async (clinicId: string) => {
 
 const listAdminMembers = () =>
   prisma.member.findMany({
-    where: { erasedAt: null },
+    where: { erasedAt: null, clinic: { isSandbox: false } },
     include: {
       clinic: { include: { template: true } },
       walletObjects: true

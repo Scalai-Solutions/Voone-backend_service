@@ -162,7 +162,7 @@ export class AutomationReportService {
 
   async automationOverview(): Promise<AutomationOverview> {
     const clinics = await this.prisma.clinic.findMany({
-      where: { isActive: true },
+      where: { isActive: true, isSandbox: false },
       select: {
         id: true,
         name: true,

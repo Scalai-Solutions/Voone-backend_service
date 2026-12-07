@@ -294,8 +294,8 @@ export class DashboardService {
 
   async platformOverview(): Promise<PlatformOverview> {
     const [totalClinics, totalMembers, wallet] = await Promise.all([
-      this.prisma.clinic.count({ where: { isActive: true } }),
-      this.prisma.member.count({ where: { erasedAt: null } }),
+      this.prisma.clinic.count({ where: { isActive: true, isSandbox: false } }),
+      this.prisma.member.count({ where: { erasedAt: null, clinic: { isSandbox: false } } }),
       this.walletInfrastructure()
     ]);
 
@@ -307,7 +307,7 @@ export class DashboardService {
 
     const failures = await this.prisma.walletObject.groupBy({
       by: ["provider"],
-      where: { status: WalletSyncStatus.FAILED },
+      where: { status: WalletSyncStatus.FAILED, member: { clinic: { isSandbox: false } } },
       _count: { _all: true }
     });
 
