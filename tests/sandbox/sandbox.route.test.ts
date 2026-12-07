@@ -1,4 +1,3 @@
-import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 
 import { PrismaClient, WalletProviderType, WalletSyncStatus } from "@prisma/client";
@@ -12,6 +11,8 @@ import { sandboxSettings, type SandboxSettings } from "../../src/modules/sandbox
 import { SandboxService } from "../../src/modules/sandbox/sandbox.service";
 import { createSandboxRouter } from "../../src/routes/v1/sandbox.route";
 import type { CardRef } from "../../src/wallet/engine/wallet-pass-provider.interface";
+
+import { listenLoopback } from "../helpers/loopback";
 
 /**
  * Task 6: the three staff routes behind the "Modo prueba" switch (status, enter, reset), mounted
@@ -105,11 +106,11 @@ const start = async (options: Options = {}): Promise<string> => {
   );
   app.use(errorHandler);
 
-  await new Promise<void>((resolve) => {
-    server = app.listen(0, "127.0.0.1", resolve);
-  });
+  const started = await listenLoopback(app);
 
-  return `http://127.0.0.1:${(server!.address() as AddressInfo).port}/api/v1`;
+  server = started.server;
+
+  return `${started.origin}/api/v1`;
 };
 
 const OWNER = { "x-voone-role": "owner" };

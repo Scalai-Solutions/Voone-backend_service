@@ -9,6 +9,8 @@ import { DashboardService } from "../../src/modules/dashboard/dashboard.service"
 import { AutomationReportService } from "../../src/modules/notifications/automation-report.service";
 import { adminClinicsRouter } from "../../src/routes/v1/admin-clinics.route";
 
+import { closeServer, listenLoopback } from "../helpers/loopback";
+
 /**
  * A sandbox twin must never show up in anything that lists or sums across clinics. Each test
  * builds one real clinic and one sandbox holding the same things, then checks that only the
@@ -25,18 +27,16 @@ app.use("/api/v1", adminClinicsRouter);
 app.use(errorHandler);
 
 const get = async (path: string): Promise<{ status: number; body: Array<{ id: string }> }> => {
-  const server = app.listen(0);
+  const { server, origin } = await listenLoopback(app);
 
   try {
-    const address = server.address();
-    const port = typeof address === "object" && address ? address.port : 0;
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1${path}`, {
+    const response = await fetch(`${origin}/api/v1${path}`, {
       headers: config.STAFF_API_KEY ? { "x-voone-staff-key": config.STAFF_API_KEY } : {}
     });
 
     return { status: response.status, body: await response.json() };
   } finally {
-    server.close();
+    await closeServer(server);
   }
 };
 

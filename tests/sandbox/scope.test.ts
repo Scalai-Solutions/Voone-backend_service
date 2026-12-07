@@ -1,10 +1,10 @@
-import type { AddressInfo } from "node:net";
-
 import { PrismaClient, type Member } from "@prisma/client";
 import express, { type Express } from "express";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { cleanScopeClinics, seedScopeClinics, type ScopeClinics } from "./scope-fixtures";
+
+import { closeServer, listenLoopback } from "../helpers/loopback";
 
 /**
  * The fail-closed scope check (design guards 1 and 2), through the REAL app: buildApp() mounts
@@ -60,11 +60,10 @@ const request = async (
   headers: Headers = {},
   body?: unknown
 ) => {
-  const server = target.listen(0);
+  const { server, origin } = await listenLoopback(target);
 
   try {
-    const { port } = server.address() as AddressInfo;
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1${path}`, {
+    const response = await fetch(`${origin}/api/v1${path}`, {
       method,
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -83,7 +82,7 @@ const request = async (
 
     return { status: response.status, body: parsed };
   } finally {
-    server.close();
+    await closeServer(server);
   }
 };
 
@@ -486,6 +485,47 @@ describe("admin clinic by id", () => {
 
     expect(res.status).toBe(403);
     expect(res.body?.code).toBe(SCOPE_REFUSAL);
+  });
+
+  describe("a clinic named anywhere in an admin path or in ?clinicId=", () => {
+    const refusedScope = async (method: string, path: string, headers: Headers) => {
+      const res = await call(method, path, headers);
+
+      expect(res.status, `${method} ${path} ${JSON.stringify(res.body)}`).toBe(403);
+      expect(res.body?.code).toBe(SCOPE_REFUSAL);
+    };
+
+    it("refuses the real session reaching the twin under another admin prefix", async () => {
+      await refusedScope("GET", `/admin/notifications/clinics/${c.twin.id}`, session(c.real.id));
+      await refusedScope("GET", `/Admin/Notifications/Clinics/${c.twin.id}`, session(c.real.id));
+      await refusedScope("GET", `/admin/notifications/clinics/${c.twin.id}`, STAFF);
+      await refusedScope("GET", `/admin/change-requests?clinicId=${c.twin.id}`, session(c.real.id));
+      await refusedScope(
+        "GET",
+        `/admin/change-requests?clinicId=${c.real.id}&clinicId=${c.twin.id}`,
+        session(c.real.id)
+      );
+    });
+
+    it("refuses the sandbox session on those routes, its own twin included", async () => {
+      const sb = session(c.twin.id, true);
+
+      await refusedScope("GET", `/admin/notifications/clinics/${c.real.id}`, sb);
+      await refusedScope("GET", `/admin/notifications/clinics/${c.twin.id}`, sb);
+      await refusedScope("GET", `/admin/change-requests?clinicId=${c.real.id}`, sb);
+    });
+
+    it("keeps a real session on its own clinic and the admin portal everywhere", async () => {
+      expect(
+        (await call("GET", `/admin/notifications/clinics/${c.real.id}`, session(c.real.id))).status
+      ).toBe(200);
+      expect((await call("GET", `/admin/notifications/clinics/${c.twin.id}`, ADMIN)).status).toBe(
+        200
+      );
+      expect(
+        (await call("GET", `/admin/change-requests?clinicId=${c.twin.id}`, ADMIN)).status
+      ).toBe(200);
+    });
   });
 
   it("holds the same rules on a path spelled in another case (Express matches it anyway)", async () => {

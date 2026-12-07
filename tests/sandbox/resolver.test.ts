@@ -10,6 +10,8 @@ import { clinicsRouter } from "../../src/routes/v1/clinics.route";
 import { membersRouter } from "../../src/routes/v1/members.route";
 import { cleanScopeClinics, seedScopeClinics, type ScopeClinics } from "./scope-fixtures";
 
+import { closeServer, listenLoopback } from "../helpers/loopback";
+
 /**
  * The resolver split (design guard 3). The public resolver must refuse a sandbox on its own,
  * whatever the request carries and whether or not the twin is active: these tests mount the
@@ -26,12 +28,10 @@ app.use("/api/v1", clinicsRouter, membersRouter);
 app.use(errorHandler);
 
 const call = async (method: string, path: string, headers: Record<string, string> = {}) => {
-  const server = app.listen(0);
+  const { server, origin } = await listenLoopback(app);
 
   try {
-    const address = server.address();
-    const port = typeof address === "object" && address ? address.port : 0;
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1${path}`, {
+    const response = await fetch(`${origin}/api/v1${path}`, {
       method,
       headers: { "content-type": "application/json", ...headers },
       body:
@@ -48,7 +48,7 @@ const call = async (method: string, path: string, headers: Record<string, string
 
     return { status: response.status, body: text ? JSON.parse(text) : null };
   } finally {
-    server.close();
+    await closeServer(server);
   }
 };
 

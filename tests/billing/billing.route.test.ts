@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { AddressInfo } from "node:net";
 
 import { PrismaClient } from "@prisma/client";
 import express from "express";
@@ -13,6 +12,8 @@ import { PrismaBillingGuard } from "../../src/modules/billing/billing.guard";
 import { assertNotSandbox } from "../../src/modules/sandbox/sandbox.guard";
 import { createBillingRouter } from "../../src/routes/v1/billing.route";
 import { FakeGateway } from "./fake-gateway";
+
+import { listenLoopback } from "../helpers/loopback";
 
 const db = new PrismaClient();
 const PREFIX = "billing-route";
@@ -58,11 +59,12 @@ const start = async (
   );
   app.use(errorHandler);
 
-  await new Promise<void>((resolve) => {
-    server = app.listen(0, "127.0.0.1", resolve);
-  });
+  // ::1, not 127.0.0.1: see tests/helpers/loopback.ts.
+  const started = await listenLoopback(app);
 
-  return `http://127.0.0.1:${(server!.address() as AddressInfo).port}/api/v1`;
+  server = started.server;
+
+  return `${started.origin}/api/v1`;
 };
 
 const call = async (

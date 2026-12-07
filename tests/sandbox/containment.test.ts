@@ -1,4 +1,3 @@
-import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 
 import {
@@ -13,6 +12,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import { cleanScopeClinics, seedScopeClinics, type ScopeClinics } from "./scope-fixtures";
 import { FakeGateway } from "../billing/fake-gateway";
+
+import { closeServer, listenLoopback } from "../helpers/loopback";
 
 /**
  * Task 5, design guard 5: a sandbox never reaches a real person and never creates something that
@@ -146,17 +147,14 @@ const send = async (
   return { status: response.status, body: parsed };
 };
 
-const urlOf = (server: Server): string =>
-  `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-
 /** One request to the real app, on a server that lives for that request. */
 const call = async (method: string, path: string, headers: Headers = {}, body?: unknown) => {
-  const server = app.listen(0);
+  const { server, origin } = await listenLoopback(app);
 
   try {
-    return await send(urlOf(server), method, path, headers, body);
+    return await send(origin, method, path, headers, body);
   } finally {
-    server.close();
+    await closeServer(server);
   }
 };
 
@@ -611,10 +609,7 @@ describe("billing: no Stripe call, nothing written, for a sandbox", () => {
     );
     router.use(errorHandler);
 
-    billingServer = await new Promise<Server>((resolve) => {
-      const listening = router.listen(0, "127.0.0.1", () => resolve(listening));
-    });
-    base = urlOf(billingServer);
+    ({ server: billingServer, origin: base } = await listenLoopback(router));
     // A twin that already holds a Stripe customer id: without the guard the portal would be opened.
     await db.clinicBilling.create({
       data: { clinicId: c.twin.id, stripeCustomerId: "cus_twin_contain" }
@@ -625,7 +620,7 @@ describe("billing: no Stripe call, nothing written, for a sandbox", () => {
   });
 
   afterAll(async () => {
-    await new Promise((resolve) => billingServer.close(resolve));
+    await closeServer(billingServer);
   });
 
   const OWNER = { "x-voone-staff-key": KEY, "x-voone-role": "owner" };

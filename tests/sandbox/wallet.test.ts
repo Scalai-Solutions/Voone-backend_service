@@ -1,11 +1,10 @@
-import type { AddressInfo } from "node:net";
-import type { Server } from "node:http";
-
 import { PrismaClient, WalletProviderType, type Member } from "@prisma/client";
 import type { Express } from "express";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cleanScopeClinics, seedScopeClinics, type ScopeClinics } from "./scope-fixtures";
+
+import { closeServer, listenLoopback } from "../helpers/loopback";
 
 /**
  * Task 7: wallet passes for a sandbox twin's members.
@@ -203,15 +202,12 @@ let counter = 0;
 type Headers = Record<string, string>;
 type Json = Record<string, unknown>;
 
-const urlOf = (server: Server): string =>
-  `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-
 /** One request to the real app, on a server that lives for that request. */
 const call = async (method: string, path: string, headers: Headers = {}, body?: unknown) => {
-  const server = app.listen(0);
+  const { server, origin } = await listenLoopback(app);
 
   try {
-    const response = await fetch(`${urlOf(server)}/api/v1${path}`, {
+    const response = await fetch(`${origin}/api/v1${path}`, {
       method,
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -227,7 +223,7 @@ const call = async (method: string, path: string, headers: Headers = {}, body?: 
       body: type.includes("json") ? ((await response.json()) as Json) : null
     };
   } finally {
-    server.close();
+    await closeServer(server);
   }
 };
 

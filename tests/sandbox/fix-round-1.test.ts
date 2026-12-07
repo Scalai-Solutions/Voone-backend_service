@@ -10,6 +10,8 @@ import { adminClinicsRouter } from "../../src/routes/v1/admin-clinics.route";
 import { createMemberPassRouter } from "../../src/routes/v1/member-pass.route";
 import { cleanScopeClinics, seedScopeClinics, type ScopeClinics } from "./scope-fixtures";
 
+import { closeServer, listenLoopback } from "../helpers/loopback";
+
 /**
  * Review fix round 1: the staff card download checks the member's clinic against the caller's,
  * and a twin can never be activated or hard-deleted through the admin routes.
@@ -30,12 +32,10 @@ const request = async (
   headers: Headers = {},
   body?: unknown
 ) => {
-  const server = app.listen(0);
+  const { server, origin } = await listenLoopback(app);
 
   try {
-    const address = server.address();
-    const port = typeof address === "object" && address ? address.port : 0;
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1${path}`, {
+    const response = await fetch(`${origin}/api/v1${path}`, {
       method,
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -54,7 +54,7 @@ const request = async (
 
     return { status: response.status, body: parsed };
   } finally {
-    server.close();
+    await closeServer(server);
   }
 };
 

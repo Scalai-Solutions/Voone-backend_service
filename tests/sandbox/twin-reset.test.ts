@@ -39,6 +39,8 @@ vi.mock("../../src/modules/sandbox/sandbox.wallet", () => ({
 // Imported after the mock, so the route is built against it.
 import { adminClinicsRouter } from "../../src/routes/v1/admin-clinics.route";
 
+import { closeServer, listenLoopback } from "../helpers/loopback";
+
 /**
  * Task 4: reset, the data wipe it is built on, and the real clinic's hard delete taking its twin
  * with it. The point of the file is isolation: the real clinic's rows are snapshotted before and
@@ -859,19 +861,17 @@ describe("DELETE /admin/clinics/:id with a twin", () => {
   app.use(errorHandler);
 
   const hardDelete = async (clinicId: string): Promise<number> => {
-    const server = app.listen(0);
+    const { server, origin } = await listenLoopback(app);
 
     try {
-      const address = server.address();
-      const port = typeof address === "object" && address ? address.port : 0;
-      const response = await fetch(`http://127.0.0.1:${port}/api/v1/admin/clinics/${clinicId}`, {
+      const response = await fetch(`${origin}/api/v1/admin/clinics/${clinicId}`, {
         method: "DELETE",
         headers: { "x-voone-staff-key": KEY }
       });
 
       return response.status;
     } finally {
-      server.close();
+      await closeServer(server);
     }
   };
 
