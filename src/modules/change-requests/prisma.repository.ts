@@ -178,7 +178,8 @@ export class PrismaChangeRequestRepository implements ChangeRequestRepository {
 
     const rows = await this.db.changeRequest.findMany({
       where: {
-        ...(filter.clinicId ? { clinicId: filter.clinicId } : {}),
+        // The inbox across clinics leaves sandbox twins out; one clinic's own list is unchanged.
+        ...(filter.clinicId ? { clinicId: filter.clinicId } : { clinic: { isSandbox: false } }),
         ...(filter.status ? { status: filter.status } : {}),
         ...(filter.type ? { type: filter.type } : {}),
         ...(and.length > 0 ? { AND: and } : {})

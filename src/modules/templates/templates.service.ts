@@ -4,6 +4,7 @@ import { ConflictError } from "../../common/errors/conflict-error";
 import { logger } from "../../common/logger/logger";
 import { prisma } from "../../infrastructure/database/prisma-client";
 import { refreshClinicCards } from "../wallet-refresh/clinic-card-refresh";
+import { googleIsPreviewOnly } from "../sandbox/sandbox.google-preview";
 import { WalletPassEngine } from "../../wallet/engine/wallet-pass.engine";
 import { buildWalletRegistry } from "../../wallet/wallet.composition";
 import type {
@@ -117,7 +118,9 @@ export const templatesService = {
     }
 
     try {
-      const results = await walletPassEngine.createClassForTemplate(template);
+      const results = await walletPassEngine.createClassForTemplate(template, {
+        withholdGoogle: googleIsPreviewOnly(template.clinic)
+      });
 
       if (results.length > 0) {
         await templatesRepository.markActive(template.id, results);
@@ -178,7 +181,9 @@ export const templatesService = {
     });
 
     try {
-      const results = await walletPassEngine.createClassForTemplate(template);
+      const results = await walletPassEngine.createClassForTemplate(template, {
+        withholdGoogle: googleIsPreviewOnly(template.clinic)
+      });
 
       if (results.length > 0) {
         await templatesRepository.markActive(template.id, results);

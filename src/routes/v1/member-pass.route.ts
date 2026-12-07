@@ -3,6 +3,11 @@ import { Router } from "express";
 
 import { MemberNotFoundError } from "../../common/errors/membership.errors";
 import { asyncHandler } from "../../common/middleware/async-handler";
+import {
+  assertMemberInCallerClinic,
+  scopeOptions,
+  type ScopedClinic
+} from "../../common/middleware/sandbox-scope";
 import { createRequireStaffKey } from "../../common/middleware/staff-key";
 import { config } from "../../config/env";
 import type { CardIssuer } from "../../modules/wallet/card-issuer";
@@ -11,13 +16,19 @@ export interface MemberPassRouterDeps {
   issuer: CardIssuer;
   /** The member a claim token is good for, or null if it is unknown or expired. */
   memberForClaim: (token: string) => Promise<string | null>;
-  /** Refuses a member who does not exist or has been erased, before anything is issued. */
-  memberExists: (memberId: string) => Promise<boolean>;
+  /**
+   * The member's clinic, or null for a member who does not exist or has been erased. Checked
+   * against the caller's session before anything is issued or recorded (sandbox-scope.ts).
+   */
+  clinicOfMember: (memberId: string) => Promise<ScopedClinic | null>;
   /**
    * Notes that a pass was served to a person: the first evidence it may be installed.
    * Best effort and optional; it must never fail the download.
    */
   recordAppleDownload?: (memberId: string) => Promise<void>;
+  staffKey?: string;
+  /** Overrides "production with no staff key hides every sandbox member". For tests. */
+  failClosed?: boolean;
 }
 
 /**
@@ -34,7 +45,8 @@ export interface MemberPassRouterDeps {
  */
 export const createMemberPassRouter = (deps: MemberPassRouterDeps): Router => {
   const router = Router();
-  const requireStaff = createRequireStaffKey(config.STAFF_API_KEY);
+  const scope = scopeOptions(deps, config.STAFF_API_KEY);
+  const requireStaff = createRequireStaffKey(scope.staffKey);
 
   const noteDownload = async (memberId: string): Promise<void> => {
     try {
@@ -48,9 +60,15 @@ export const createMemberPassRouter = (deps: MemberPassRouterDeps): Router => {
     "/members/:memberId/pass/apple",
     requireStaff,
     asyncHandler(async (req, res) => {
-      if (!(await deps.memberExists(req.params.memberId))) {
-        throw new MemberNotFoundError(req.params.memberId);
-      }
+      const { memberId } = req.params;
+      const clinic = await deps.clinicOfMember(memberId);
+      const notFound = () => new MemberNotFoundError(memberId);
+
+      if (!clinic) throw notFound();
+
+      // A sandbox session must not fetch (and stamp the download of) a real member's card, nor
+      // one clinic's session another's.
+      assertMemberInCallerClinic(req, { id: memberId, clinic }, scope, notFound);
 
       const artifact = await deps.issuer.artifactFor(req.params.memberId, WalletProviderType.APPLE);
 

@@ -44,6 +44,7 @@ export const backfillSavings = async (
         redeemedAt: { not: null },
         // A perk is valued by the centre going forward; a past one is never back-valued.
         kind: { not: MemberRewardKind.VENTAJA },
+        clinic: { isSandbox: false },
         ...(options.clinicId ? { clinicId: options.clinicId } : {})
       },
       orderBy: { id: "asc" },
@@ -90,7 +91,10 @@ export const backfillSavings = async (
   if (!options.apply) return result;
 
   const withRows = await prisma.memberSaving.findMany({
-    where: options.clinicId ? { clinicId: options.clinicId } : {},
+    where: {
+      clinic: { isSandbox: false },
+      ...(options.clinicId ? { clinicId: options.clinicId } : {})
+    },
     distinct: ["memberId"],
     select: { memberId: true }
   });

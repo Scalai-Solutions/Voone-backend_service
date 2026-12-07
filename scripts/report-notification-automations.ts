@@ -24,7 +24,7 @@ const monthDay = (date: Date): string =>
 
 const main = async (): Promise<void> => {
   const clinics = await prisma.clinic.findMany({
-    where: { isActive: true },
+    where: { isActive: true, isSandbox: false },
     select: {
       id: true,
       name: true,
@@ -55,7 +55,8 @@ const main = async (): Promise<void> => {
   const notifications = await prisma.notification.findMany({
     where: {
       type: { in: AUTOMATION_TYPES },
-      createdAt: { gte: new Date(Date.now() - 90 * 24 * 60 * 60 * 1_000) }
+      createdAt: { gte: new Date(Date.now() - 90 * 24 * 60 * 60 * 1_000) },
+      clinic: { isSandbox: false }
     },
     select: {
       id: true,

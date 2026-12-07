@@ -947,7 +947,7 @@ describe("adding points by hand, at a clinic on a programme", () => {
       "/api/v1",
       createPointsRouter({
         points: fake,
-        clinicOfMember: async () => clinic.id,
+        clinicOfMember: async () => ({ id: clinic.id, isSandbox: false }),
         ...(usesProgram === undefined ? {} : { usesProgram: async () => usesProgram })
       })
     );

@@ -2,6 +2,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 
 import { config } from "../../config/env";
+import { assertNotSandbox } from "../sandbox/sandbox.guard";
 
 const SCRYPT_KEY_LENGTH = 64;
 const PASSWORD_SETUP_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -43,6 +44,12 @@ export const createPasswordSetupLink = async (
   userId: string,
   now: Date = new Date()
 ): Promise<{ token: string; url: string; expiresAt: Date }> => {
+  // The routes refuse a sandbox first; this is the same rule at the one place a setup token is
+  // written, so a new caller cannot hand a twin's user a way in, or a mail a link to send.
+  const owner = await db.user.findUnique({ where: { id: userId }, select: { clinicId: true } });
+
+  if (owner?.clinicId) await assertNotSandbox(db, owner.clinicId);
+
   const expiresAt = new Date(now.getTime() + PASSWORD_SETUP_TOKEN_TTL_MS);
 
   await db.passwordSetupToken.updateMany({

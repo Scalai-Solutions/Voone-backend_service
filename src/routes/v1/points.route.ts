@@ -6,6 +6,11 @@ import { PointsValidationError } from "../../common/errors/points.errors";
 import { OnboardingError } from "../../modules/onboarding/onboarding.service";
 import { MANUAL_POINTS_REFUSAL } from "../../modules/onboarding/runtime/program-tier.port";
 import { asyncHandler } from "../../common/middleware/async-handler";
+import {
+  assertMemberInCallerClinic,
+  scopeOptions,
+  type ScopedClinic
+} from "../../common/middleware/sandbox-scope";
 import { createRequireStaffKey } from "../../common/middleware/staff-key";
 import { config } from "../../config/env";
 import { POINTS_PER_EURO, toPoints } from "../../modules/onboarding/runtime/points-unit";
@@ -14,13 +19,19 @@ import type { PointsService } from "../../modules/points/points.service";
 
 export interface PointsRouterDeps {
   points: PointsService;
-  /** Resolves the member's clinic, and refuses a member who does not exist or is erased. */
-  clinicOfMember: (memberId: string) => Promise<string | null>;
+  /**
+   * Resolves the member's clinic (its id and whether it is a sandbox twin), or null for a member
+   * who does not exist or is erased. The clinic is then compared with the caller's session.
+   */
+  clinicOfMember: (memberId: string) => Promise<ScopedClinic | null>;
   /**
    * Whether a clinic runs an onboarding programme, in which case points are not added or
    * spent by hand. Optional so a deployment without programmes behaves exactly as before.
    */
   usesProgram?: (clinicId: string) => Promise<boolean>;
+  staffKey?: string;
+  /** Overrides "production with no staff key hides every sandbox member". For tests. */
+  failClosed?: boolean;
 }
 
 /**
@@ -44,7 +55,8 @@ export interface PointsRouterDeps {
  */
 export const createPointsRouter = (deps: PointsRouterDeps): Router => {
   const router = Router();
-  const requireStaff = createRequireStaffKey(config.STAFF_API_KEY);
+  const scope = scopeOptions(deps, config.STAFF_API_KEY);
+  const requireStaff = createRequireStaffKey(scope.staffKey);
 
   /**
    * Turns the service's outcomes into HTTP.
@@ -109,12 +121,21 @@ export const createPointsRouter = (deps: PointsRouterDeps): Router => {
     return points / POINTS_PER_EURO;
   };
 
+  /**
+   * The member's clinic, which must be the caller's: the dashboard passes a member id from the
+   * browser with no clinic, so without this check any staff session could move any clinic's
+   * points, and a sandbox session could move a real member's.
+   */
   const clinicFor = async (req: Request): Promise<string> => {
-    const clinicId = await deps.clinicOfMember(req.params.memberId);
+    const memberId = req.params.memberId;
+    const clinic = await deps.clinicOfMember(memberId);
+    const notFound = () => new MemberNotFoundError(memberId);
 
-    if (!clinicId) throw new MemberNotFoundError(req.params.memberId);
+    if (!clinic) throw notFound();
 
-    return clinicId;
+    assertMemberInCallerClinic(req, { id: memberId, clinic }, scope, notFound);
+
+    return clinic.id;
   };
 
   /** Refuses a by-hand movement at a clinic that runs a programme. Claw-back is exempt. */

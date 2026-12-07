@@ -61,6 +61,7 @@ const rungFor = (index: number) => {
 
 const main = async (): Promise<void> => {
   const templates = await prisma.clinicTemplate.findMany({
+    where: { clinic: { isSandbox: false } },
     select: { id: true, clinicId: true, programName: true, tierRewards: true }
   });
 
