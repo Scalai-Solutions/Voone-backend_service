@@ -5,14 +5,28 @@ import { isUniqueViolation } from "../../common/utils/prisma-errors";
 import { generateClinicSlug } from "../../common/utils/short-code";
 import { copyConfigurationInto, SANDBOX_NAME_PREFIX, type SandboxCopiedFrom } from "./sandbox.copy";
 import { SandboxBlockedError } from "./sandbox.errors";
+import { createRegistryRevoker, type RevokeWalletObject } from "./sandbox.wallet";
+import { revokeTwinWalletObjects, wipeTwinRows } from "./sandbox.wipe";
 
 /** Same bound the clinic provisioning uses: five in a row is not a collision a retry can fix. */
 const SLUG_ATTEMPTS = 5;
+
+/**
+ * Wipe and re-copy share one transaction, which on a twin with many members is dozens of deletes.
+ * Same budget as the admin hard delete, for the same reason: it is rare and the caller waits.
+ */
+const RESET_TIMEOUT_MS = 30_000;
 
 export interface SandboxServiceDeps {
   /** Replaced in tests to force a slug collision. */
   generateSlug?: () => string;
   now?: () => Date;
+  /**
+   * Voids a wallet object at its provider, called for each of the twin's own objects before its
+   * members are deleted. Production resolves the provider from the wallet registry; tests inject a
+   * fake so no provider is ever called.
+   */
+  revokeWalletObject?: RevokeWalletObject;
 }
 
 export interface SandboxTwin {
@@ -30,6 +44,7 @@ export interface SandboxTwin {
 export class SandboxService {
   private readonly generateSlug: () => string;
   private readonly now: () => Date;
+  private readonly revokeWalletObject: RevokeWalletObject;
 
   constructor(
     private readonly prisma: PrismaClient,
@@ -37,6 +52,7 @@ export class SandboxService {
   ) {
     this.generateSlug = deps.generateSlug ?? generateClinicSlug;
     this.now = deps.now ?? (() => new Date());
+    this.revokeWalletObject = deps.revokeWalletObject ?? createRegistryRevoker(prisma);
   }
 
   /**
@@ -94,6 +110,52 @@ export class SandboxService {
 
     // Unreachable: the final attempt either returns or throws.
     throw new SandboxBlockedError();
+  }
+
+  /**
+   * Back to a fresh copy: wipes the twin's data and copies the real clinic's configuration in
+   * again. The twin keeps its `Clinic` row, its `ClinicTemplate` row (updated in place, so its
+   * Google class survives) and its `WalletClass` rows.
+   *
+   * Works on an empty twin and any number of times in a row. The wipe and the re-copy are one
+   * transaction, so a failed copy undoes the wipe's database deletes. The wallet providers are
+   * called first and outside it, and that cannot be undone: a revoked pass stays revoked (and the
+   * provider's own revoke also drops that member's `WalletObject` row), so after a failed copy the
+   * twin may have lost its test passes while keeping its other data. Running the reset again
+   * finishes it. A provider that fails is logged and does not stop the reset.
+   *
+   * A real clinic with no twin yet gets one (already fresh), as entering test mode would.
+   */
+  async reset(realClinicId: string): Promise<{ twin: SandboxTwin }> {
+    const { twin, created } = await this.ensureTwin(realClinicId);
+
+    if (created) {
+      return { twin };
+    }
+
+    await revokeTwinWalletObjects(this.prisma, twin.id, this.revokeWalletObject);
+
+    await this.prisma.$transaction(
+      async (tx) => {
+        await wipeTwinRows(tx, twin.id);
+        await copyConfigurationInto(tx, realClinicId, twin.id, this.now());
+      },
+      { timeout: RESET_TIMEOUT_MS }
+    );
+
+    return { twin };
+  }
+
+  /**
+   * Only the data wipe, with no re-copy: the twin's members and everything hanging off them,
+   * notifications, change requests and the rest, its wallet objects revoked first. Refuses
+   * (SandboxBlockedError) anything that is not a twin.
+   */
+  async wipeTwinData(twinId: string): Promise<void> {
+    await revokeTwinWalletObjects(this.prisma, twinId, this.revokeWalletObject);
+    await this.prisma.$transaction((tx) => wipeTwinRows(tx, twinId), {
+      timeout: RESET_TIMEOUT_MS
+    });
   }
 
   /**

@@ -16,6 +16,12 @@ import {
 } from "../../common/middleware/sandbox-scope";
 import { createRequireStaffKey } from "../../common/middleware/staff-key";
 import { SandboxBlockedError } from "../../modules/sandbox/sandbox.errors";
+import { createRegistryRevoker } from "../../modules/sandbox/sandbox.wallet";
+import { revokeTwinWalletObjects, wipeTwinRows } from "../../modules/sandbox/sandbox.wipe";
+import {
+  deleteClinicAndShell,
+  deleteClinicMemberData
+} from "../../modules/clinics/clinic-deletion";
 import { config } from "../../config/env";
 import { prisma } from "../../infrastructure/database/prisma-client";
 import {
@@ -951,8 +957,19 @@ adminClinicsRouter.delete(
       return;
     }
 
-    // A twin goes only through the sandbox reset path (Task 4/6), never this hard delete.
+    // A twin goes only with its real clinic (below) or through the sandbox reset, never on its own.
     if (clinic.isSandbox) throw new SandboxBlockedError();
+
+    // A real clinic may have a "Modo prueba" twin. It restricts this delete (Clinic.sandboxOfId), so
+    // it goes first, whole: its wallet objects are revoked, its data wiped, then its own shell.
+    const twin = await prisma.clinic.findUnique({
+      where: { sandboxOfId: clinic.id },
+      select: { id: true }
+    });
+
+    if (twin) {
+      await revokeTwinWalletObjects(prisma, twin.id, createRegistryRevoker(prisma));
+    }
 
     /**
      * Every table holding a non-cascading foreign key to Member or Clinic must be cleared
@@ -960,7 +977,8 @@ adminClinicsRouter.delete(
      * foreign key violation (P2003) and the admin panel sees a 500. The loyalty engine
      * tables (points ledger, visits, rewards, referrals) and notification deliveries were
      * added after this handler was written and are the reason deletes of any clinic with
-     * real activity failed.
+     * real activity failed. The list itself lives in `clinic-deletion.ts`, shared with the
+     * sandbox twin's wipe.
      *
      * The timeout is raised above Prisma's 5s default because these are fourteen
      * sequential round trips over tables a real clinic has filled — members, ledgers,
@@ -972,25 +990,16 @@ adminClinicsRouter.delete(
      */
     await prisma.$transaction(
       async (tx) => {
-        // Restrict on Member, so it must go before the members themselves.
-        await tx.notificationDelivery.deleteMany({ where: { member: { clinicId: clinic.id } } });
-        // Rewards reference PaidVisit (redeemedVisitId) and OnboardingProgram, so they go first.
-        await tx.memberReward.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.memberSaving.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.paidVisit.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.referral.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.pointsTransaction.deleteMany({ where: { clinicId: clinic.id } });
-        // Cascades on Member, but deleted explicitly so this list is the whole story.
-        await tx.passClaim.deleteMany({ where: { member: { clinicId: clinic.id } } });
-        await tx.walletObject.deleteMany({ where: { member: { clinicId: clinic.id } } });
-        await tx.member.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.walletClass.deleteMany({ where: { clinicTemplate: { clinicId: clinic.id } } });
-        await tx.clinicTemplate.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.clinicTreatment.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.user.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.clinic.delete({ where: { id: clinic.id } });
+        if (twin) {
+          await wipeTwinRows(tx, twin.id);
+          await deleteClinicAndShell(tx, twin.id);
+        }
+
+        await deleteClinicMemberData(tx, clinic.id);
+        await deleteClinicAndShell(tx, clinic.id);
       },
-      { timeout: 30_000 }
+      // The twin's deletes come on top of the clinic's own.
+      { timeout: twin ? 60_000 : 30_000 }
     );
 
     res.status(204).send();
