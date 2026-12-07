@@ -433,6 +433,79 @@ describe("admin clinic by id", () => {
     );
   });
 
+  it("refuses a DELETE of the real clinic from a sandbox session, and the clinic survives", async () => {
+    const res = await call("DELETE", `/admin/clinics/${c.real.id}`, session(c.twin.id, true));
+
+    expect(res.status).toBe(403);
+    expect(res.body?.code).toBe(SCOPE_REFUSAL);
+    expect(await db.clinic.count({ where: { id: { in: [c.real.id, c.twin.id] } } })).toBe(2);
+  });
+
+  it("refuses every other admin by-id write to the real clinic from a sandbox session", async () => {
+    const sb = session(c.twin.id, true);
+
+    for (const [method, path, body] of [
+      ["POST", `/admin/clinics/${c.real.id}/activate`, undefined],
+      [
+        "PUT",
+        `/admin/clinics/${c.real.id}/onboarding/perk-values`,
+        { diag: 1, mejora: 1, sorpresa: 1 }
+      ],
+      ["POST", `/admin/clinics/${c.real.id}/credentials/share`, undefined],
+      // A Voone admin's role does not open a real clinic to a request carrying the sandbox header.
+      ["DELETE", `/admin/clinics/${c.real.id}`, undefined]
+    ] as const) {
+      const res = await call(method, path, { ...sb, "x-actor-role": "voone_admin" }, body);
+
+      expect(res.status, `${method} ${path} ${JSON.stringify(res.body)}`).toBe(403);
+      expect(res.body?.code).toBe(SCOPE_REFUSAL);
+    }
+
+    expect(await db.clinic.count({ where: { id: c.real.id } })).toBe(1);
+  });
+
+  it("refuses the admin routes that name no clinic to a request carrying the sandbox header", async () => {
+    const res = await call(
+      "POST",
+      "/admin/change-requests/00000000-0000-0000-0000-000000000000/messages",
+      session(c.twin.id, true),
+      { body: "Desde prueba." }
+    );
+
+    expect(res.status).toBe(403);
+    expect(res.body?.code).toBe(SCOPE_REFUSAL);
+  });
+
+  it("refuses a real session reaching the twin through an admin by-id route", async () => {
+    const res = await call(
+      "PUT",
+      `/admin/clinics/${c.twin.id}/onboarding/perk-values`,
+      session(c.real.id),
+      { diag: 1, mejora: 1, sorpresa: 1 }
+    );
+
+    expect(res.status).toBe(403);
+    expect(res.body?.code).toBe(SCOPE_REFUSAL);
+  });
+
+  it("keeps the twin's own session on its own by-id routes, and the admin portal everywhere", async () => {
+    expect(
+      (
+        await call(
+          "GET",
+          `/admin/clinics/${c.twin.id}/onboarding/perk-values`,
+          session(c.twin.id, true)
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      (await call("GET", `/admin/clinics/${c.real.id}/onboarding/perk-values`, ADMIN)).status
+    ).toBe(200);
+    expect(
+      (await call("GET", `/admin/clinics/${c.twin.id}/onboarding/perk-values`, ADMIN)).status
+    ).toBe(200);
+  });
+
   it("keeps the real clinic's own PATCH working with no scope headers", async () => {
     const res = await call("PATCH", `/admin/clinics/${c.real.id}`, STAFF, { name: c.real.name });
 

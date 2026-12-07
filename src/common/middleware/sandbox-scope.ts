@@ -184,3 +184,63 @@ export const createSandboxScope = (
       .catch(next);
   };
 };
+
+const ADMIN_CLINIC_PATH = /^\/clinics\/([^/]+)/;
+
+/**
+ * The same rules for the Voone admin routes, mounted on `/admin`: the `/clinics/:slug` mount above
+ * never sees them, and several act on a clinic named by id (`DELETE /admin/clinics/:clinicId`,
+ * activate, the onboarding catalogue and programme editors, credentials). Without this, a request
+ * carrying a sandbox session's headers could delete or rewrite the real clinic.
+ *
+ * - A request carrying `x-voone-sandbox` reaches only its own twin, on `/admin/clinics/<twin
+ *   id>/*` (Settings › Información del centro). Every other admin route refuses it: the admin
+ *   portal never sends that header, since admins cannot enter a sandbox, so its role does not
+ *   open anything to such a request.
+ * - Any other caller on `/admin/clinics/:clinicId/*` follows the clinic rules unless it is the
+ *   admin portal (`x-actor-role: voone_admin`), which may look at any clinic, a twin included,
+ *   as before. So a real clinic's session cannot reach its twin through an admin route either.
+ *
+ * An unknown clinic goes on to the route, which answers it as before, except for a sandbox
+ * request, which has no business with any clinic but its own twin.
+ */
+export const createAdminSandboxScope = (
+  options: { lookup: Pick<ScopeLookup, "clinicById"> } & Partial<SandboxScopeOptions>
+): RequestHandler => {
+  const resolved: SandboxScopeOptions = {
+    staffKey: options.staffKey,
+    failClosed: options.failClosed ?? process.env.NODE_ENV === "production"
+  };
+
+  return (req, _res, next) => {
+    const sandbox = req.header(SANDBOX_HEADER) !== undefined;
+    const match = ADMIN_CLINIC_PATH.exec(req.path);
+
+    if (!match) {
+      next(sandbox ? new ClinicScopeMismatchError() : undefined);
+
+      return;
+    }
+
+    if (!sandbox && req.header("x-actor-role") === "voone_admin") {
+      next();
+
+      return;
+    }
+
+    const clinicId = decodeURIComponent(match[1]);
+
+    options.lookup
+      .clinicById(clinicId)
+      .then((clinic) => {
+        if (!clinic) {
+          if (sandbox) throw new ClinicScopeMismatchError();
+        } else {
+          assertClinicInScope(req, clinic, resolved, () => new ClinicNotFoundError(clinicId));
+        }
+
+        next();
+      })
+      .catch(next);
+  };
+};

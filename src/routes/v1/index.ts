@@ -28,7 +28,11 @@ import {
 } from "../../modules/treatments/treatment-catalogue.service";
 import { findClinicForStaff } from "../../modules/clinics/clinic.service";
 import { ClinicNotFoundError } from "../../common/errors/membership.errors";
-import { createSandboxScope, prismaScopeLookup } from "../../common/middleware/sandbox-scope";
+import {
+  createAdminSandboxScope,
+  createSandboxScope,
+  prismaScopeLookup
+} from "../../common/middleware/sandbox-scope";
 import { PrismaBillingGuard } from "../../modules/billing/billing.guard";
 import { billing } from "./billing.module";
 import { createBillingRouter } from "./billing.route";
@@ -106,6 +110,11 @@ v1Router.use(healthRouter);
  * anyone remembering to. See sandbox-scope.ts for the rules.
  */
 v1Router.use("/clinics/:slug", createSandboxScope({ db: prisma, staffKey: config.STAFF_API_KEY }));
+// The same rules for every `/admin/*` route, which the mount above never sees (sandbox-scope.ts).
+v1Router.use(
+  "/admin",
+  createAdminSandboxScope({ lookup: scopeLookup, staffKey: config.STAFF_API_KEY })
+);
 v1Router.use(adminClinicsRouter);
 v1Router.use(
   createAdminNotificationsRouter({
