@@ -302,6 +302,23 @@ const installUrlFor = (artifact: InstallArtifact, code: string): string | null =
   return frontendUrl(`/api/wallet/passes/${encodeURIComponent(code)}/apple`);
 };
 
+/**
+ * Whether this clinic's members get a Google preview instead of a Google object.
+ *
+ * In `demo` publishing status only allow-listed Google accounts can add a pass, so a clinic owner
+ * trying test mode with their own account could not install one. A sandbox member therefore gets
+ * no Google object while the status is `demo`, and the responses say so (`googlePreview`) for the
+ * screen to show a preview. In `live` the object is issued, into a class created lazily from the
+ * twin's own template. A real clinic is never affected. This is the one place a Google object is
+ * issued for a member (the .pkpass route and the card issuer are Apple-only).
+ */
+const googleIsPreviewOnly = (clinic: { isSandbox: boolean }): boolean =>
+  clinic.isSandbox && config.GOOGLE_WALLET_PUBLISHING_STATUS === "demo";
+
+/** The response key, present only when a preview stands in for Google: real clinics never get it. */
+const googlePreviewKey = (wallet: { googlePreview?: true }): { googlePreview?: true } =>
+  wallet.googlePreview ? { googlePreview: true } : {};
+
 const issueWalletPasses = async (memberId: string) => {
   if (!config.CARD_REDEMPTION_SECRET) {
     throw new WalletConfigurationError(
@@ -333,7 +350,10 @@ const issueWalletPasses = async (memberId: string) => {
     apple: { available: false, url: null as string | null }
   };
 
-  const enabledProviders = registry.enabled();
+  const googlePreview = googleIsPreviewOnly(member.clinic);
+  const enabledProviders = registry
+    .enabled()
+    .filter((provider) => !(googlePreview && provider.provider === WalletProviderType.GOOGLE));
 
   if (enabledProviders.length === 0) {
     throw new WalletConfigurationError("No Wallet provider is configured for pass creation");
@@ -386,7 +406,8 @@ const issueWalletPasses = async (memberId: string) => {
   return {
     addToWalletUrl: frontendUrl(`/wallet/add/${encodeURIComponent(code)}`),
     code,
-    passes
+    passes,
+    ...(googlePreview ? { googlePreview: true as const } : {})
   };
 };
 
@@ -556,7 +577,11 @@ membersRouter.post(
 
     const wallet = await issueWalletPasses(member.id);
 
-    res.json({ addToWalletUrl: wallet.addToWalletUrl, passes: wallet.passes });
+    res.json({
+      addToWalletUrl: wallet.addToWalletUrl,
+      passes: wallet.passes,
+      ...googlePreviewKey(wallet)
+    });
   })
 );
 
@@ -585,7 +610,8 @@ membersRouter.post(
         email: member.email ?? null,
         emailSent: false,
         addToWalletUrl: wallet.addToWalletUrl,
-        passes: wallet.passes
+        passes: wallet.passes,
+        ...googlePreviewKey(wallet)
       });
 
       return;
