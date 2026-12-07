@@ -137,10 +137,12 @@ export const createChangeRequestsRouter = (deps: ChangeRequestsRouterDeps): Rout
       const actor = clinicActorOf(req);
       const clinic = await deps.findClinic(req.params.slug);
 
-      // A ticket is mail and work for Voone's people: a sandbox must not create one.
-      await deps.assertNotSandbox(clinic.id);
-
       const input = parse(createChangeRequestSchema, req.body);
+
+      // A ticket that waits for Voone is work and mail for Voone's people: a sandbox must not
+      // file one. A treatment or bono edit is applied at once to the clinic's own data (the
+      // twin's, in a sandbox) and mails nobody, so "try things in Modo prueba" keeps working.
+      if (!service.autoApproves(input.type)) await deps.assertNotSandbox(clinic.id);
 
       res.status(201).json(await service.create(clinic.id, actor, input));
     })

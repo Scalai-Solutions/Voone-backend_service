@@ -852,7 +852,17 @@ adminClinicsRouter.patch(
 
     // The centre's own details and billing information, from Settings › Información del centro.
     // Unknown keys (voonePlan, isActive) are stripped by the schema and handled above.
-    const details = clinicDetailsSchema.safeParse(req.body ?? {});
+    // A twin accepts a billing field as null too (a centre-info form may send them all, empty):
+    // null clears, which is harmless there. A real clinic's body is parsed exactly as before.
+    const detailsBody =
+      clinic.isSandbox && req.body && typeof req.body === "object"
+        ? Object.fromEntries(
+            Object.entries(req.body as Record<string, unknown>).filter(
+              ([key, value]) => !(key.startsWith("billing") && value === null)
+            )
+          )
+        : (req.body ?? {});
+    const details = clinicDetailsSchema.safeParse(detailsBody);
 
     if (!details.success) {
       throw new MembershipValidationError(
@@ -861,17 +871,24 @@ adminClinicsRouter.patch(
     }
 
     // Billing details are what Voone invoices and what Stripe would receive; a twin has none.
-    // Refused whole, like the activation above. An empty string clears a field, which is still a
-    // billing write, so only `undefined` (untouched) passes. Covers both callers of this handler.
+    // Setting a NON-EMPTY value that differs from the current one is refused, whole, like the
+    // activation above. Empty (a clear), absent and unchanged values pass, so a centre-info form
+    // that always sends every field still saves on a twin. Covers both callers of this handler.
     if (
       clinic.isSandbox &&
-      [
-        details.data.billingName,
-        details.data.billingTaxId,
-        details.data.billingEmail,
-        details.data.billingAddressLine,
-        details.data.billingPostalCode
-      ].some((value) => value !== undefined)
+      (
+        [
+          [details.data.billingName, clinic.billingName],
+          [details.data.billingTaxId, clinic.billingTaxId],
+          [details.data.billingEmail, clinic.billingEmail],
+          [details.data.billingAddressLine, clinic.billingAddressLine],
+          [details.data.billingPostalCode, clinic.billingPostalCode]
+        ] as const
+      ).some(([sent, current]) => {
+        const value = billingPatch(sent);
+
+        return value !== undefined && value !== null && value !== current;
+      })
     ) {
       throw new SandboxBlockedError();
     }

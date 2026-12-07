@@ -42,6 +42,7 @@ import { cancelMemberBono, listForMember } from "../../modules/bonos/member-bono
 import { PrismaProgramDrafts } from "../../modules/change-requests/program-drafts";
 import { PrismaCatalogueChanges } from "../../modules/change-requests/catalogue-changes";
 import { EmailChangeRequestNotifier } from "../../modules/change-requests/email.notifier";
+import { SandboxSilencedNotifier } from "../../modules/change-requests/sandbox-silenced.notifier";
 import {
   ChangeFlagService,
   prismaChangeFlagDeps
@@ -315,15 +316,19 @@ v1Router.use(
       programs: new PrismaProgramDrafts(prisma, onboardingService),
       // A centre's own treatment and bono changes are filed and applied in the same moment.
       autoApprove: true,
-      notifier: new EmailChangeRequestNotifier({
-        mailer: new SendGridMailer({
-          apiKey: config.SENDGRID_API_KEY,
-          fromEmail: config.SENDGRID_FROM_EMAIL
-        }),
-        store: new PrismaChangeRequestMailStore(prisma),
-        supportEmail: config.VOONE_SUPPORT_EMAIL,
-        frontendUrl: config.FRONTEND_URL
-      })
+      // Silenced for a sandbox: a twin's ticket mails neither Voone nor the real clinic's owners.
+      notifier: new SandboxSilencedNotifier(
+        prisma,
+        new EmailChangeRequestNotifier({
+          mailer: new SendGridMailer({
+            apiKey: config.SENDGRID_API_KEY,
+            fromEmail: config.SENDGRID_FROM_EMAIL
+          }),
+          store: new PrismaChangeRequestMailStore(prisma),
+          supportEmail: config.VOONE_SUPPORT_EMAIL,
+          frontendUrl: config.FRONTEND_URL
+        })
+      )
     }),
     findClinic: (slug) => findClinicForStaff(prisma, slug),
     clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0,

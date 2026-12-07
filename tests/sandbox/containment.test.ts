@@ -42,7 +42,8 @@ vi.mock("../../src/config/env", async (importOriginal) => {
       WALLET_SYNC_MODE: "inline",
       // Configured on purpose: the only thing between a handler and a real send must be the guard.
       SENDGRID_API_KEY: "SG.contain-test-never-sent",
-      SENDGRID_FROM_EMAIL: "noreply@contain.test"
+      SENDGRID_FROM_EMAIL: "noreply@contain.test",
+      VOONE_SUPPORT_EMAIL: "support@contain.test"
     }
   };
 });
@@ -87,6 +88,8 @@ const { BillingService } = await import("../../src/modules/billing/billing.servi
 const { PrismaBillingGuard } = await import("../../src/modules/billing/billing.guard");
 const { createPasswordSetupLink } =
   await import("../../src/modules/clinics/onboarding-credentials.service");
+const { SandboxSilencedNotifier } =
+  await import("../../src/modules/change-requests/sandbox-silenced.notifier");
 const { findClinicForStaff } = await import("../../src/modules/clinics/clinic.service");
 const { assertNotSandbox, isSandboxClinic } =
   await import("../../src/modules/sandbox/sandbox.guard");
@@ -191,11 +194,13 @@ const clean = async () => {
     await db.passDeviceRegistration.deleteMany({ where: { serialNumber: { in: serials } } });
     await db.applePassCredential.deleteMany({ where: { serialNumber: { in: serials } } });
     await db.walletObject.deleteMany({ where: { memberId: { in: memberIds } } });
+    await db.catalogItem.deleteMany({ where });
     await db.walletClass.deleteMany({ where: { clinicTemplate: { clinicId: { in: ids } } } });
     await db.notificationDelivery.deleteMany({ where: { memberId: { in: memberIds } } });
     await db.notificationAuditLog.deleteMany({ where });
     await db.notification.deleteMany({ where });
     await db.paidVisit.deleteMany({ where });
+    await db.changeRequestMessage.deleteMany({ where: { request: { clinicId: { in: ids } } } });
     await db.changeRequest.deleteMany({ where });
     await db.billingInvite.deleteMany({ where });
     await db.clinicBilling.deleteMany({ where });
@@ -355,13 +360,6 @@ describe("refused in a sandbox: nothing written, no mail", () => {
     expect(after.billingName).toBeNull();
     expect(after.name).not.toBe("Nombre nuevo");
 
-    // An empty string clears a field: that is still a billing write.
-    const cleared = await call("PATCH", `/admin/clinics/${c.twin.id}`, session(c.twin.id, true), {
-      billingEmail: ""
-    });
-
-    expect(cleared.status).toBe(403);
-
     // The control: a real clinic still saves its billing details.
     const control = await call("PATCH", `/admin/clinics/${c.real.id}`, session(c.real.id), {
       billingName: "Facturación Real SL"
@@ -384,6 +382,204 @@ describe("allowed in a sandbox: the centre-info save without a billing field", (
     expect((await db.clinic.findUniqueOrThrow({ where: { id: c.twin.id } })).contactPhone).toBe(
       "+34600000000"
     );
+  });
+});
+
+describe("billing fields on a twin's PATCH: only a real change is refused", () => {
+  const patchTwin = (body: unknown) =>
+    call("PATCH", `/admin/clinics/${c.twin.id}`, session(c.twin.id, true), body);
+  const twinRow = () => db.clinic.findUniqueOrThrow({ where: { id: c.twin.id } });
+
+  it("accepts empty strings and nulls for every billing field", async () => {
+    const empty = await patchTwin({
+      billingName: "",
+      billingTaxId: "",
+      billingEmail: "",
+      billingAddressLine: "",
+      billingPostalCode: ""
+    });
+    const nulls = await patchTwin({
+      name: "Centro prueba",
+      billingName: null,
+      billingTaxId: null,
+      billingEmail: null,
+      billingAddressLine: null,
+      billingPostalCode: null
+    });
+
+    expect(empty.status).toBe(200);
+    expect(nulls.status).toBe(200);
+    expect((await twinRow()).name).toBe("Centro prueba");
+  });
+
+  it("accepts a value equal to the one already stored", async () => {
+    await db.clinic.update({ where: { id: c.twin.id }, data: { billingName: "Igual SL" } });
+
+    expect((await patchTwin({ billingName: "Igual SL", billingEmail: "" })).status).toBe(200);
+  });
+
+  it("refuses a non-empty value that differs, and saves nothing sent with it", async () => {
+    const before = await twinRow();
+    const refused = await patchTwin({ billingEmail: "factura@contain.test", name: "Otro nombre" });
+
+    expect(refused.status).toBe(403);
+    expect(refused.body?.code).toBe(BLOCKED);
+
+    const changed = await patchTwin({ billingName: "Distinto SL" });
+
+    expect(changed.status).toBe(403);
+
+    const after = await twinRow();
+
+    expect(after.billingEmail).toBe(before.billingEmail);
+    expect(after.billingName).toBe(before.billingName);
+    expect(after.name).toBe(before.name);
+  });
+
+  it("leaves a real clinic exactly as before (null is still an invalid body there)", async () => {
+    const response = await call("PATCH", `/admin/clinics/${c.real.id}`, session(c.real.id), {
+      billingName: null
+    });
+
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(response.status).toBeLessThan(500);
+  });
+});
+
+describe("change requests in a sandbox: an auto-approved edit works, a ticket to Voone does not", () => {
+  const snapshot = async () => ({
+    treatments: await db.clinicTreatment.count({ where: { clinicId: c.real.id } }),
+    bonos: await db.bonoPlan.count({ where: { clinicId: c.real.id } }),
+    tickets: await db.changeRequest.count({ where: { clinicId: c.real.id } })
+  });
+  /** The notifier is fire-and-forget: give a mail that would be sent time to be seen. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
+  const file = (clinicId: string, slug: string, sandbox: boolean, body: unknown) =>
+    call("POST", `/clinics/${slug}/change-requests`, session(clinicId, sandbox), body);
+
+  it("applies a treatment edit to the twin's data, writes the twin's ticket, mails nobody", async () => {
+    const before = await snapshot();
+    const created = await file(c.twin.id, c.twin.slug, true, {
+      type: "SERVICE_ADD",
+      title: `Alta ${++counter}`,
+      reason: "Probar el alta de un tratamiento.",
+      proposed: { name: "Tratamiento prueba", priceEuro: 12 }
+    });
+
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ status: "RESOLVED", autoApproved: true });
+    expect(
+      await db.clinicTreatment.count({
+        where: { clinicId: c.twin.id, name: "Tratamiento prueba" }
+      })
+    ).toBe(1);
+    expect(
+      await db.changeRequest.count({ where: { clinicId: c.twin.id, id: String(created.body?.id) } })
+    ).toBe(1);
+    await settle();
+    expect(sendgrid).toHaveLength(0);
+    expect(await snapshot()).toEqual(before);
+
+    // Voone's inbox never lists it (Task 1 filters sandboxes out of the admin list).
+    const inbox = await call("GET", "/admin/change-requests?limit=50", ADMIN);
+    const ids = ((inbox.body?.items ?? []) as Array<{ id: string }>).map((item) => item.id);
+
+    expect(inbox.status).toBe(200);
+    expect(ids).not.toContain(String(created.body?.id));
+  });
+
+  it("applies a bono edit to the twin's plans", async () => {
+    const before = await snapshot();
+    const created = await file(c.twin.id, c.twin.slug, true, {
+      type: "BONO",
+      title: `Bono ${++counter}`,
+      reason: "Probar el alta de un bono.",
+      proposed: { action: "add", name: "Bono prueba", priceEuro: 100, totalSessions: 4 }
+    });
+
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ status: "RESOLVED", autoApproved: true });
+    expect(await db.bonoPlan.count({ where: { clinicId: c.twin.id, name: "Bono prueba" } })).toBe(
+      1
+    );
+    await settle();
+    expect(sendgrid).toHaveLength(0);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("refuses a ticket that waits for Voone, writing nothing", async () => {
+    const before = await db.changeRequest.count({ where: { clinicId: c.twin.id } });
+
+    for (const body of [
+      { type: "OTHER", title: "Duda", reason: "Necesito ayuda con esto." },
+      { type: "LEVEL", title: "Nivel", reason: "Quiero cambiar un nivel del programa." }
+    ]) {
+      const refused = await file(c.twin.id, c.twin.slug, true, body);
+
+      expect(refused.status).toBe(403);
+      expect(refused.body?.code).toBe(BLOCKED);
+    }
+
+    expect(await db.changeRequest.count({ where: { clinicId: c.twin.id } })).toBe(before);
+    await settle();
+    expect(sendgrid).toHaveLength(0);
+  });
+
+  it("behaves as before for a real clinic: an edit applies, a ticket is filed and mailed", async () => {
+    const edit = await file(c.real.id, c.real.slug, false, {
+      type: "SERVICE_ADD",
+      title: `Alta ${++counter}`,
+      reason: "Alta de un tratamiento real.",
+      proposed: { name: "Tratamiento real", priceEuro: 20 }
+    });
+
+    expect(edit.status).toBe(201);
+    expect(edit.body).toMatchObject({ status: "RESOLVED", autoApproved: true });
+    expect(sendgrid).toHaveLength(0);
+
+    const ticket = await file(c.real.id, c.real.slug, false, {
+      type: "OTHER",
+      title: `Duda ${++counter}`,
+      reason: "Necesito ayuda con esto."
+    });
+
+    expect(ticket.status).toBe(201);
+    // The notifier runs in the background in the real wiring, so the mail lands a moment later.
+    await vi.waitFor(() => expect(sendgrid.length).toBeGreaterThan(0));
+  });
+
+  it("the notifier is silent for a twin's ticket and passes a real clinic's through", async () => {
+    const inner = {
+      onCreated: vi.fn(async () => undefined),
+      onOwnerReply: vi.fn(async () => undefined),
+      onAdminReply: vi.fn(async () => undefined),
+      onStatusChanged: vi.fn(async () => undefined)
+    };
+    const notifier = new SandboxSilencedNotifier(db, inner);
+    const ticket = (clinicId: string) => ({ clinicId }) as never;
+    const message = {} as never;
+
+    for (const clinicId of [c.twin.id, c.activeTwin.id]) {
+      await notifier.onCreated(ticket(clinicId));
+      await notifier.onOwnerReply(ticket(clinicId), message, undefined);
+      await notifier.onAdminReply(ticket(clinicId), message);
+      await notifier.onStatusChanged(ticket(clinicId), "OPEN", "VOONE");
+    }
+
+    expect(inner.onCreated).not.toHaveBeenCalled();
+    expect(inner.onOwnerReply).not.toHaveBeenCalled();
+    expect(inner.onAdminReply).not.toHaveBeenCalled();
+    expect(inner.onStatusChanged).not.toHaveBeenCalled();
+
+    await notifier.onCreated(ticket(c.real.id));
+    await notifier.onOwnerReply(ticket(c.real.id), message, undefined);
+    await notifier.onAdminReply(ticket(c.real.id), message);
+    await notifier.onStatusChanged(ticket(c.real.id), "OPEN", "VOONE");
+
+    expect(inner.onCreated).toHaveBeenCalledTimes(1);
+    expect(inner.onOwnerReply).toHaveBeenCalledTimes(1);
+    expect(inner.onAdminReply).toHaveBeenCalledTimes(1);
+    expect(inner.onStatusChanged).toHaveBeenCalledTimes(1);
   });
 });
 

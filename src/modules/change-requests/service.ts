@@ -513,6 +513,15 @@ export class ChangeRequestService {
     this.background = options.background ?? (() => {});
   }
 
+  /**
+   * Whether a ticket of this type is applied the moment the centre files it (a treatment or bono
+   * edit), with no one at Voone in between. The one place that decides, so a caller (the route's
+   * sandbox rule) never guesses at AUTO_APPROVED_TYPES.
+   */
+  autoApproves(type: ChangeRequestInput["type"]): boolean {
+    return Boolean(this.autoApprove && this.changes && AUTO_APPROVED_TYPES.has(type));
+  }
+
   /* ---- the clinic's side ---- */
 
   async create(
@@ -522,7 +531,7 @@ export class ChangeRequestService {
   ): Promise<OwnerRequestView> {
     const now = this.now();
 
-    if (this.autoApprove && this.changes && AUTO_APPROVED_TYPES.has(input.type)) {
+    if (this.changes && this.autoApproves(input.type)) {
       return this.createApproved(clinicId, actor, input, now, this.changes);
     }
 
