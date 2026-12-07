@@ -1,5 +1,6 @@
 import { AutomationEvent, NotificationType, type PrismaClient } from "@prisma/client";
 
+import { isSandboxClinic } from "../../../sandbox/sandbox.guard";
 import { resolveAutomations } from "../automation-settings.service";
 import { timingValue } from "../catalog";
 import type { AutomationDispatchService, AutomationRecipient } from "../dispatch.service";
@@ -56,6 +57,10 @@ export class ReviewRequestNotifier {
   ) {}
 
   async notifyIfDue(input: { memberId: string; clinicId: string }) {
+    // A review request asks for a Google review of the REAL clinic (the address is copied into
+    // the twin's settings), so a test visit must never queue one.
+    if (await isSandboxClinic(this.prisma, input.clinicId)) return null;
+
     const rows = await this.prisma.clinicAutomation.findMany({
       where: { clinicId: input.clinicId, event: AutomationEvent.REVIEW_REQUEST }
     });

@@ -631,6 +631,9 @@ adminClinicsRouter.post(
       return;
     }
 
+    // Before the setup token is written and before any mail: a twin's owner is never contacted.
+    if (clinic.isSandbox) throw new SandboxBlockedError();
+
     const owner = clinic.users.find((user) => user.role === "OWNER") ?? clinic.users[0];
 
     if (!owner) {
@@ -855,6 +858,22 @@ adminClinicsRouter.patch(
       throw new MembershipValidationError(
         details.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")
       );
+    }
+
+    // Billing details are what Voone invoices and what Stripe would receive; a twin has none.
+    // Refused whole, like the activation above. An empty string clears a field, which is still a
+    // billing write, so only `undefined` (untouched) passes. Covers both callers of this handler.
+    if (
+      clinic.isSandbox &&
+      [
+        details.data.billingName,
+        details.data.billingTaxId,
+        details.data.billingEmail,
+        details.data.billingAddressLine,
+        details.data.billingPostalCode
+      ].some((value) => value !== undefined)
+    ) {
+      throw new SandboxBlockedError();
     }
 
     // Turning a draft on is an activation like POST .../activate, so it meets the same checks.

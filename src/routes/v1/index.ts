@@ -48,6 +48,7 @@ import {
 } from "../../modules/change-requests/change-flag.service";
 import { PrismaChangeRequestMailStore } from "../../modules/change-requests/prisma.mail-store";
 import { SendGridMailer } from "../../modules/mail/mailer";
+import { assertNotSandbox } from "../../modules/sandbox/sandbox.guard";
 import { PrismaChangeRequestRepository } from "../../modules/change-requests/prisma.repository";
 import { ChangeRequestService } from "../../modules/change-requests/service";
 import { PrismaCatalogRepository } from "../../modules/onboarding/catalog.repository";
@@ -267,7 +268,8 @@ v1Router.use(
     service: billing?.service ?? null,
     guard: billing?.guard ?? new PrismaBillingGuard(prisma),
     findClinic: (slug) => findClinicForStaff(prisma, slug),
-    clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0
+    clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0,
+    assertNotSandbox: (clinicId) => assertNotSandbox(prisma, clinicId)
   })
 );
 
@@ -324,7 +326,8 @@ v1Router.use(
       })
     }),
     findClinic: (slug) => findClinicForStaff(prisma, slug),
-    clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0
+    clinicExists: async (clinicId) => (await prisma.clinic.count({ where: { id: clinicId } })) > 0,
+    assertNotSandbox: (clinicId) => assertNotSandbox(prisma, clinicId)
   })
 );
 

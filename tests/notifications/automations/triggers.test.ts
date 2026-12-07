@@ -226,6 +226,8 @@ describe("ReviewRequestNotifier (sent when the 2nd visit is credited)", () => {
     const sent: unknown[] = [];
     const notifier = new ReviewRequestNotifier(
       {
+        // A real clinic: the sandbox guard reads the flag before anything else.
+        clinic: { findUnique: async () => ({ isSandbox: false }) },
         clinicAutomation: {
           findMany: async () =>
             timing ? [{ ...DEFAULTS.REVIEW_REQUEST, event: "REVIEW_REQUEST", timing }] : []

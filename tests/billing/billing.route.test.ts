@@ -10,6 +10,7 @@ import { errorHandler } from "../../src/common/middleware/error-handler";
 import { findClinicBySlug } from "../../src/modules/clinics/clinic.service";
 import { BillingService } from "../../src/modules/billing/billing.service";
 import { PrismaBillingGuard } from "../../src/modules/billing/billing.guard";
+import { assertNotSandbox } from "../../src/modules/sandbox/sandbox.guard";
 import { createBillingRouter } from "../../src/routes/v1/billing.route";
 import { FakeGateway } from "./fake-gateway";
 
@@ -49,6 +50,7 @@ const start = async (
       guard,
       findClinic: (s) => findClinicBySlug(db, s),
       clinicExists: async (id) => (await db.clinic.count({ where: { id } })) > 0,
+      assertNotSandbox: (id) => assertNotSandbox(db, id),
       staffKey,
       failClosed: false,
       inviteRateLimit: inviteLimit

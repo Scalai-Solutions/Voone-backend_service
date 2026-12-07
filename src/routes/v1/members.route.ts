@@ -577,6 +577,20 @@ membersRouter.post(
       throw new WalletConfigurationError("Wallet pass link could not be generated");
     }
 
+    // A sandbox never mails a person: its members are made up (or a real client's address typed
+    // into test mode). The link is handed back for the screen to show as a QR and a link instead.
+    if (clinic.isSandbox) {
+      res.json({
+        status: "skipped",
+        email: member.email ?? null,
+        emailSent: false,
+        addToWalletUrl: wallet.addToWalletUrl,
+        passes: wallet.passes
+      });
+
+      return;
+    }
+
     if (!member.email) {
       throw new MembershipValidationError("email: el miembro no tiene email guardado");
     }
