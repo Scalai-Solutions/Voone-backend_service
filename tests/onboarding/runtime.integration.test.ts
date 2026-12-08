@@ -1,11 +1,19 @@
 import {
   MemberRewardKind,
   PointsTransactionKind,
+  Prisma,
   PrismaClient,
   VisitKind,
   type Clinic
 } from "@prisma/client";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Settings of the original programme: this suite is not about the tuned ladder (tuning.test.ts is).
+vi.mock("../../src/modules/onboarding/engine.config", async (importOriginal) => {
+  const { referenceTuningMock } = await import("./reference-tuning");
+
+  return referenceTuningMock(importOriginal as never);
+});
 
 import {
   PrismaMemberPointsCache,
@@ -20,6 +28,7 @@ import { PrismaProgramTierPort } from "../../src/modules/onboarding/runtime/prog
 import { programView } from "../../src/modules/onboarding/runtime/program-view";
 import { ReferralService } from "../../src/modules/onboarding/runtime/referral.service";
 import { RewardService, publicDetail } from "../../src/modules/onboarding/runtime/reward.service";
+import { backfillSavings } from "../../src/modules/onboarding/runtime/savings-backfill";
 import { VisitService } from "../../src/modules/onboarding/runtime/visit.service";
 import type { Program } from "../../src/modules/onboarding/engine.types";
 import catalogFixture from "./reference/sapphira.catalogo.json";
@@ -123,6 +132,7 @@ const seed = (memberId: string, amount: number, key = `seed-${memberId}-${amount
 const memberRow = (id: string) => db.member.findUniqueOrThrow({ where: { id } });
 
 const wipe = async (clinicId: string): Promise<void> => {
+  await db.memberSaving.deleteMany({ where: { clinicId } });
   await db.memberReward.deleteMany({ where: { clinicId } });
   await db.referral.deleteMany({ where: { clinicId } });
   await db.paidVisit.deleteMany({ where: { clinicId } });
@@ -373,8 +383,14 @@ describe("what earns progress", () => {
       idempotencyKey: "med"
     });
 
-    // 360 euros were paid; 60 earned.
+    // 360 euros were paid; 60 earned. "Dinero gastado" reads the 360.
     expect(out.progress).toBe(60);
+    expect(
+      await db.paidVisit.findFirstOrThrow({
+        where: { memberId: m.id },
+        select: { amountCents: true, paidCents: true }
+      })
+    ).toEqual({ amountCents: 6000, paidCents: 36000 });
   });
 
   it("still records a medicine-only visit, which is a payment for redemption purposes", async () => {
@@ -577,7 +593,7 @@ describe("the discount allowance", () => {
     ).rejects.toMatchObject({ statusCode: 409 });
   });
 
-  it("allows three products a year in Plata and counts them down", async () => {
+  it("allows three products a month in Plata and counts them down", async () => {
     const m = await makeMember({ createdAt: "2026-06-01T10:00:00Z" });
     await seed(m.id, 200);
     expect((await memberRow(m.id)).tier).toBe("Plata");
@@ -597,30 +613,53 @@ describe("the discount allowance", () => {
     expect((await buy(1, "c")).discountRemaining).toBe(0);
   });
 
-  it("resets with the calendar year", async () => {
+  it("resets with the calendar month, not before", async () => {
     const m = await makeMember({ createdAt: "2025-01-01T10:00:00Z" });
     await seed(m.id, 200);
 
-    await visits.record({
-      clinicId: clinic.id,
-      memberId: m.id,
-      kind: "PAYMENT",
-      lines: [{ category: "COS", amountEuro: 30 }],
-      discountedProducts: 3,
-      idempotencyKey: "year-1"
-    });
+    const buy = (key: string) =>
+      visits.record({
+        clinicId: clinic.id,
+        memberId: m.id,
+        kind: "PAYMENT",
+        lines: [{ category: "COS", amountEuro: 30 }],
+        discountedProducts: 3,
+        idempotencyKey: key
+      });
 
-    setClock("2027-01-05T10:00:00Z");
-    const again = await visits.record({
-      clinicId: clinic.id,
-      memberId: m.id,
-      kind: "PAYMENT",
-      lines: [{ category: "COS", amountEuro: 30 }],
-      discountedProducts: 3,
-      idempotencyKey: "year-2"
-    });
+    await buy("month-1");
 
-    expect(again.discountRemaining).toBe(0);
+    // Later in the same month: nothing left.
+    setClock("2026-10-30T10:00:00Z");
+    await expect(buy("month-1b")).rejects.toMatchObject({ statusCode: 409 });
+
+    // The next month starts again at three.
+    setClock("2026-11-05T10:00:00Z");
+    expect((await buy("month-2")).discountRemaining).toBe(0);
+  });
+
+  it("counts a visit entered late against the month it happened in", async () => {
+    const m = await makeMember({ createdAt: "2025-01-01T10:00:00Z" });
+    await seed(m.id, 200);
+
+    const buy = (key: string, occurredAt?: string) =>
+      visits.record({
+        clinicId: clinic.id,
+        memberId: m.id,
+        kind: "PAYMENT",
+        lines: [{ category: "COS", amountEuro: 30 }],
+        discountedProducts: 3,
+        idempotencyKey: key,
+        ...(occurredAt ? { occurredAt: new Date(occurredAt) } : {})
+      });
+
+    // Three bought on 2 November...
+    setClock("2026-11-02T10:00:00Z");
+    await buy("nov");
+
+    // ...must not eat the allowance of a visit that happened on 31 October and is entered on the 3rd.
+    setClock("2026-11-03T10:00:00Z");
+    expect((await buy("late-oct", "2026-10-31T10:00:00Z")).discountRemaining).toBe(0);
   });
 });
 
@@ -787,12 +826,26 @@ describe("redeeming", () => {
     expect(publicDetail({ every: 3 })).toEqual({ every: 3 });
   });
 
-  it("refuses with no visit at all, because it is enforced and not a convention", async () => {
+  it("redeems with no visit at all, and links no visit", async () => {
+    const { reward } = await setup();
+
+    const redeemed = await rewards.redeem({ clinicId: clinic.id, rewardId: reward.id });
+    const row = await db.memberReward.findUniqueOrThrow({ where: { id: reward.id } });
+
+    expect(redeemed.status).toBe("canjeado");
+    expect(row.redeemedAt).not.toBeNull();
+    expect(row.redeemedVisitId).toBeNull();
+  });
+
+  it("refuses a visit id that is not this centre's", async () => {
     const { reward } = await setup();
 
     await expect(
-      rewards.redeem({ clinicId: clinic.id, rewardId: reward.id })
-    ).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/pago|bono/) });
+      rewards.redeem({ clinicId: clinic.id, rewardId: reward.id, visitId: "no-such-visit" })
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: "Esa visita no corresponde a este cliente."
+    });
   });
 
   it("refuses a visit that belongs to someone else", async () => {
@@ -835,13 +888,25 @@ describe("redeeming", () => {
     ).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/caducado/) });
   });
 
-  it("refuses a visit from another day", async () => {
-    const { reward, v } = await setup();
+  it("links today's visit, and redeems without linking a visit from another day", async () => {
+    const today = await setup();
+
+    await rewards.redeem({
+      clinicId: clinic.id,
+      rewardId: today.reward.id,
+      visitId: today.v.visitId
+    });
+    expect(
+      (await db.memberReward.findUniqueOrThrow({ where: { id: today.reward.id } })).redeemedVisitId
+    ).toBe(today.v.visitId);
+
+    const old = await setup();
     setClock("2026-10-14T10:00:00Z");
 
-    await expect(
-      rewards.redeem({ clinicId: clinic.id, rewardId: reward.id, visitId: v.visitId })
-    ).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/no es de hoy/) });
+    await rewards.redeem({ clinicId: clinic.id, rewardId: old.reward.id, visitId: old.v.visitId });
+    expect(
+      (await db.memberReward.findUniqueOrThrow({ where: { id: old.reward.id } })).redeemedVisitId
+    ).toBeNull();
   });
 
   it("answers the same for a reward that belongs to another centre", async () => {
@@ -890,7 +955,7 @@ describe("redeeming", () => {
   });
 });
 
-describe("double points: a waiting perk and a referred client's first payment", () => {
+describe("double points: a waiting perk, and no double for a referred client's first payment", () => {
   const perkFor = async (memberId: string, key: string) =>
     db.memberReward.create({
       data: {
@@ -960,16 +1025,15 @@ describe("double points: a waiting perk and a referred client's first payment", 
     expect(await earnRows(m.id)).toHaveLength(1);
   });
 
-  it("B4: a referred client's first payment is doubled, on top of the welcome credit", async () => {
+  it("B4: a referred client's first payment is NOT doubled; the welcome credit is theirs and stays", async () => {
     const newcomer = await referred();
 
-    expect(await lookup(newcomer.id)).toEqual({ applies: true, reason: "referral", until: null });
+    expect(await lookup(newcomer.id)).toEqual({ applies: false, reason: null, until: null });
 
     const first = await pay(newcomer.id, 20, "r1");
 
-    expect(first).toMatchObject({ progress: 40, doubled: true, doubleReason: "referral" });
-    expect(first.lifetimeAfter - first.lifetimeBefore).toBe(40);
-    // The welcome credit is untouched and is still there.
+    expect(first).toMatchObject({ progress: 20, doubled: false, doubleReason: null });
+    expect(first.lifetimeAfter - first.lifetimeBefore).toBe(20);
     expect(
       await db.pointsTransaction.count({
         where: { memberId: newcomer.id, kind: PointsTransactionKind.REFERRAL }
@@ -979,17 +1043,11 @@ describe("double points: a waiting perk and a referred client's first payment", 
     const rows = await earnRows(newcomer.id);
 
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      points: 40,
-      reason: "Visita de pago (doble por recomendación)"
-    });
-
-    // Only the first one.
-    expect(await lookup(newcomer.id)).toEqual({ applies: false, reason: null, until: null });
+    expect(rows[0]).toMatchObject({ points: 20, reason: "Visita de pago" });
     expect(await pay(newcomer.id, 20, "r2")).toMatchObject({ progress: 20, doubled: false });
   });
 
-  it("B4: a retried first visit stays doubled and does not mark a second first visit", async () => {
+  it("B4: a retried first visit of a referred client answers as it was credited", async () => {
     const newcomer = await referred();
 
     await pay(newcomer.id, 20, "r-retry");
@@ -997,41 +1055,30 @@ describe("double points: a waiting perk and a referred client's first payment", 
 
     expect(retry).toMatchObject({
       duplicate: true,
-      progress: 40,
-      doubled: true,
-      doubleReason: "referral"
+      progress: 20,
+      doubled: false,
+      doubleReason: null
     });
     expect(await earnRows(newcomer.id)).toHaveLength(1);
-    expect(await pay(newcomer.id, 20, "r-second")).toMatchObject({ progress: 20, doubled: false });
   });
 
-  it("B4: x2 in total when a perk is also waiting, and the perk is kept", async () => {
+  it("B4: a referred client with a perk waiting is doubled by the perk, and only once", async () => {
     const newcomer = await referred();
     const perk = await perkFor(newcomer.id, "m:92");
 
-    expect(await lookup(newcomer.id)).toMatchObject({ applies: true, reason: "referral" });
+    expect(await lookup(newcomer.id)).toMatchObject({ applies: true, reason: "perk" });
 
     const first = await pay(newcomer.id, 20, "both");
 
-    expect(first).toMatchObject({ progress: 40, doubled: true, doubleReason: "referral" });
+    expect(first).toMatchObject({ progress: 40, doubled: true, doubleReason: "perk" });
     expect(
       (await db.memberReward.findUniqueOrThrow({ where: { id: perk.id } })).redeemedAt
-    ).toBeNull();
-
-    // The client keeps what they earned: the perk doubles the next visit.
-    expect(await lookup(newcomer.id)).toMatchObject({
-      applies: true,
-      reason: "perk",
-      until: "2026-12-12T10:00:00.000Z"
-    });
-    expect(await pay(newcomer.id, 20, "both-2")).toMatchObject({
-      progress: 40,
-      doubled: true,
-      doubleReason: "perk"
-    });
+    ).not.toBeNull();
+    expect(await lookup(newcomer.id)).toEqual({ applies: false, reason: null, until: null });
+    expect(await pay(newcomer.id, 20, "both-2")).toMatchObject({ progress: 20, doubled: false });
   });
 
-  it("B4: a first visit that earns nothing, or a prepaid session, is not the first payment", async () => {
+  it("B4: a visit that earns nothing, or a prepaid session, changes nothing for a referred client", async () => {
     const newcomer = await referred();
 
     const med = await visits.record({
@@ -1051,10 +1098,10 @@ describe("double points: a waiting perk and a referred client's first payment", 
 
     expect(med).toMatchObject({ progress: 0, doubled: false });
     expect(session).toMatchObject({ progress: 30, doubled: false });
-    expect(await pay(newcomer.id, 20, "r-real")).toMatchObject({ progress: 40, doubled: true });
+    expect(await pay(newcomer.id, 20, "r-real")).toMatchObject({ progress: 20, doubled: false });
   });
 
-  it("a 10-cent first payment earns nothing, so it is not the first payment and spends no perk", async () => {
+  it("a 10-cent payment earns nothing and spends no perk", async () => {
     const newcomer = await referred();
     const tiny = await visits.record({
       clinicId: clinic.id,
@@ -1065,11 +1112,10 @@ describe("double points: a waiting perk and a referred client's first payment", 
     });
 
     expect(tiny).toMatchObject({ progress: 0, doubled: false, doubleReason: null });
-    expect(await lookup(newcomer.id)).toMatchObject({ applies: true, reason: "referral" });
     expect(await pay(newcomer.id, 20, "tiny-real")).toMatchObject({
-      progress: 40,
-      doubled: true,
-      doubleReason: "referral"
+      progress: 20,
+      doubled: false,
+      doubleReason: null
     });
 
     const m = await makeMember();
@@ -1089,39 +1135,27 @@ describe("double points: a waiting perk and a referred client's first payment", 
     expect(await pay(m.id, 20, "tiny-next")).toMatchObject({ progress: 40, doubled: true });
   });
 
-  it("each visit's answer and ledger reason match the credit applied, whatever the createdAt order", async () => {
+  it("a replay answers as the visit was credited, including one doubled under the old referral rule", async () => {
     const newcomer = await referred();
     const a = await pay(newcomer.id, 20, "order-a");
     const b = await pay(newcomer.id, 20, "order-b");
 
-    // Clock skew: the second visit now looks older than the first.
-    const first = await db.paidVisit.findUniqueOrThrow({ where: { id: a.visitId } });
-
-    await db.paidVisit.update({
-      where: { id: b.visitId },
-      data: { createdAt: new Date(first.createdAt.getTime() - 5000) }
+    // A visit that was doubled before the rule was dropped carries the old reason in the ledger.
+    await db.pointsTransaction.updateMany({
+      where: { memberId: newcomer.id, sourceRef: a.visitId },
+      data: { reason: "Visita de pago (doble por recomendación)" }
     });
 
     const replayA = await pay(newcomer.id, 20, "order-a");
     const replayB = await pay(newcomer.id, 20, "order-b");
 
-    expect(a).toMatchObject({ progress: 40, doubled: true, doubleReason: "referral" });
+    expect(a).toMatchObject({ progress: 20, doubled: false, doubleReason: null });
     expect(b).toMatchObject({ progress: 20, doubled: false, doubleReason: null });
     expect(replayA).toMatchObject({ duplicate: true, doubled: true, doubleReason: "referral" });
     expect(replayB).toMatchObject({ duplicate: true, doubled: false, doubleReason: null });
-
-    const reasons = await db.pointsTransaction.findMany({
-      where: { memberId: newcomer.id, kind: PointsTransactionKind.EARN },
-      select: { sourceRef: true, reason: true }
-    });
-
-    expect(reasons.find((r) => r.sourceRef === a.visitId)?.reason).toBe(
-      "Visita de pago (doble por recomendación)"
-    );
-    expect(reasons.find((r) => r.sourceRef === b.visitId)?.reason).toBe("Visita de pago");
   });
 
-  it("B4: a client nobody referred is never doubled by this rule", async () => {
+  it("B4: a client nobody referred is not doubled either", async () => {
     const m = await makeMember();
 
     expect(await lookup(m.id)).toEqual({ applies: false, reason: null, until: null });
@@ -1145,7 +1179,10 @@ describe("double points: a waiting perk and a referred client's first payment", 
   });
 
   it("C4: the slider's extra adds nothing while a double applies, and counts otherwise", async () => {
-    const newcomer = await referred();
+    const m = await makeMember();
+
+    await perkFor(m.id, "m:96");
+
     const slider = (memberId: string, key: string) =>
       visits.record({
         clinicId: clinic.id,
@@ -1157,14 +1194,10 @@ describe("double points: a waiting perk and a referred client's first payment", 
         idempotencyKey: key
       });
 
-    // Doubling applies: the 20 extra euros are ignored, the visit is not refused.
-    expect(await slider(newcomer.id, "s1")).toMatchObject({
-      progress: 40,
-      doubled: true,
-      bonusPoints: 0
-    });
+    // The perk doubles the visit: the 20 extra euros are ignored, the visit is not refused.
+    expect(await slider(m.id, "s1")).toMatchObject({ progress: 40, doubled: true, bonusPoints: 0 });
     // No double any more: the slider works as it always did.
-    expect(await slider(newcomer.id, "s2")).toMatchObject({ progress: 40, doubled: false });
+    expect(await slider(m.id, "s2")).toMatchObject({ progress: 40, doubled: false });
   });
 
   it("C4: a typed bonus with no slider flag still stacks, as staff typed it", async () => {
@@ -1196,17 +1229,6 @@ describe("referrals", () => {
     });
 
     expect(out).toEqual({ registered: true, referrerId: referrer.id });
-  });
-
-  it("asks for the referred client's card to catch up, so the pending x2 shows on it", async () => {
-    await makeMember({ code: "ABCDE" });
-    const newcomer = await makeMember();
-    const sync = vi.spyOn(points, "requestCardSync");
-
-    await referrals.register({ clinicId: clinic.id, referredMemberId: newcomer.id, code: "ABCDE" });
-
-    expect(sync).toHaveBeenCalledWith(newcomer.id, expect.anything());
-    sync.mockRestore();
   });
 
   it("gives the referred client their welcome progress, once", async () => {
@@ -1378,5 +1400,365 @@ describe("referrals", () => {
       await referrals.register({ clinicId: bare.id, referredMemberId: b.id, code: "BARE1" })
     ).toMatchObject({ registered: false, reason: "no_program" });
     expect(await db.referral.count({ where: { referrerId: a.id } })).toBe(0);
+  });
+});
+
+describe("what the programme saves a member", () => {
+  const savingRows = (memberId: string) =>
+    db.memberSaving.findMany({ where: { memberId }, orderBy: { createdAt: "asc" } });
+
+  /** A Plata member (3 % on cosmetics), whose visits this suite records. */
+  const plata = async () => {
+    const m = await makeMember({ createdAt: "2026-06-01T10:00:00Z" });
+
+    await seed(m.id, 200);
+    expect((await memberRow(m.id)).tier).toBe("Plata");
+
+    return m;
+  };
+
+  const buy = (
+    memberId: string,
+    key: string,
+    over: {
+      lines?: Array<{
+        category?: "COS" | "FAC";
+        amountEuro: number;
+        discountedListPriceEuro?: number;
+      }>;
+      discountedProducts?: number;
+    } = {}
+  ) =>
+    visits.record({
+      clinicId: clinic.id,
+      memberId,
+      kind: "PAYMENT",
+      lines: over.lines ?? [{ category: "COS", amountEuro: 97, discountedListPriceEuro: 100 }],
+      ...(over.discountedProducts !== undefined
+        ? { discountedProducts: over.discountedProducts }
+        : {}),
+      idempotencyKey: key
+    });
+
+  describe("a discounted product", () => {
+    it("saves the tier's share of the list price, once, and moves the cached total", async () => {
+      const m = await plata();
+      const out = await buy(m.id, "disc-1");
+
+      // 3 % of a 100 € list price.
+      const [row] = await savingRows(m.id);
+
+      expect(row).toMatchObject({
+        kind: "DISCOUNT",
+        cents: 300,
+        sourceKey: `visit:${out.visitId}`
+      });
+      expect(Number(row.discountRate)).toBeCloseTo(0.03, 4);
+      expect((await memberRow(m.id)).savingsCents).toBe(300);
+
+      const visit = await db.paidVisit.findUniqueOrThrow({ where: { id: out.visitId } });
+
+      expect(visit).toMatchObject({ discountedProducts: 1, discountedListCents: 10000 });
+    });
+
+    it("counts a retried visit once", async () => {
+      const m = await plata();
+
+      await buy(m.id, "disc-same");
+      await buy(m.id, "disc-same");
+
+      expect(await savingRows(m.id)).toHaveLength(1);
+      expect((await memberRow(m.id)).savingsCents).toBe(300);
+    });
+
+    it("leaves what the visit earns exactly as it would be without the marking", async () => {
+      const a = await plata();
+      const b = await plata();
+      const marked = await buy(a.id, "marked");
+      const plain = await buy(b.id, "plain", {
+        lines: [{ category: "COS", amountEuro: 97 }],
+        discountedProducts: 1
+      });
+
+      expect(marked.progress).toBe(plain.progress);
+      expect(marked.discountRemaining).toBe(plain.discountRemaining);
+
+      const [rowA, rowB] = await Promise.all(
+        [marked.visitId, plain.visitId].map((id) =>
+          db.paidVisit.findUniqueOrThrow({ where: { id } })
+        )
+      );
+
+      expect(rowA).toMatchObject({
+        amountCents: rowB.amountCents,
+        paidCents: rowB.paidCents,
+        progressAwarded: rowB.progressAwarded
+      });
+    });
+
+    it("records nothing when reception gave no list price: the discount is never guessed", async () => {
+      const m = await plata();
+
+      await buy(m.id, "no-price", {
+        lines: [{ category: "COS", amountEuro: 97 }],
+        discountedProducts: 1
+      });
+
+      expect(await savingRows(m.id)).toHaveLength(0);
+      expect((await memberRow(m.id)).savingsCents).toBe(0);
+    });
+
+    it("refuses a typed count that disagrees with the marked lines, so the allowance cannot be skipped", async () => {
+      const m = await plata();
+
+      await expect(buy(m.id, "mismatch", { discountedProducts: 0 })).rejects.toMatchObject({
+        statusCode: 400
+      });
+      await expect(buy(m.id, "mismatch-2", { discountedProducts: 2 })).rejects.toMatchObject({
+        statusCode: 400
+      });
+      expect(await db.paidVisit.count({ where: { memberId: m.id } })).toBe(0);
+    });
+
+    it("counts the marked lines against the same yearly allowance", async () => {
+      const m = await plata();
+      const three = [1, 2, 3].map(() => ({
+        category: "COS" as const,
+        amountEuro: 97,
+        discountedListPriceEuro: 100
+      }));
+
+      expect((await buy(m.id, "three", { lines: three })).discountRemaining).toBe(0);
+      await expect(buy(m.id, "fourth")).rejects.toMatchObject({ statusCode: 409 });
+      expect((await memberRow(m.id)).savingsCents).toBe(900);
+    });
+
+    it("refuses a treatment marked as a discounted product", async () => {
+      const m = await plata();
+
+      await expect(
+        buy(m.id, "treatment", {
+          lines: [{ category: "FAC", amountEuro: 97, discountedListPriceEuro: 100 }]
+        })
+      ).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it("saves nothing in Bronce, which has no discount, and refuses it as before", async () => {
+      const m = await makeMember();
+
+      await expect(buy(m.id, "bronce")).rejects.toMatchObject({ statusCode: 409 });
+      expect(await savingRows(m.id)).toHaveLength(0);
+    });
+  });
+
+  describe("a gift redeemed", () => {
+    const firstReward = async () => {
+      const m = await makeMember();
+      const v = await pay(m.id, 65, `gift-${seq}`);
+      const reward = await db.memberReward.findFirstOrThrow({
+        where: { memberId: m.id, kind: MemberRewardKind.PREMIO },
+        orderBy: { issuedAt: "asc" }
+      });
+
+      return { m, v, reward };
+    };
+
+    it("saves the retail value stored on the gift, only once it is redeemed", async () => {
+      const { m, v, reward } = await firstReward();
+      const euros = (reward.detail as { value: number }).value;
+
+      expect(await savingRows(m.id)).toHaveLength(0);
+      expect((await memberRow(m.id)).savingsCents).toBe(0);
+
+      await rewards.redeem({ clinicId: clinic.id, rewardId: reward.id, visitId: v.visitId });
+
+      const [row] = await savingRows(m.id);
+
+      expect(row).toMatchObject({
+        kind: "GIFT",
+        cents: Math.round(euros * 100),
+        sourceKey: `reward:${reward.id}`
+      });
+      expect((await memberRow(m.id)).savingsCents).toBe(Math.round(euros * 100));
+    });
+
+    it("counts one redemption once, however many receptionists tap at the same moment", async () => {
+      const { m, v, reward } = await firstReward();
+      const tries = await Promise.allSettled(
+        [1, 2, 3].map(() =>
+          rewards.redeem({ clinicId: clinic.id, rewardId: reward.id, visitId: v.visitId })
+        )
+      );
+
+      expect(tries.filter((t) => t.status === "fulfilled")).toHaveLength(1);
+      expect(await savingRows(m.id)).toHaveLength(1);
+    });
+
+    it("counts a reward issued before its value was stored as nothing, rather than guessing", async () => {
+      const { m, v, reward } = await firstReward();
+
+      await db.memberReward.update({ where: { id: reward.id }, data: { detail: { items: [] } } });
+      await rewards.redeem({ clinicId: clinic.id, rewardId: reward.id, visitId: v.visitId });
+
+      expect(await savingRows(m.id)).toHaveLength(0);
+    });
+  });
+
+  describe("a perk redeemed", () => {
+    const perk = async (kind: "diag" | "mejora" | "sorpresa") => {
+      const m = await makeMember();
+      const v = await pay(m.id, 65, `perk-${seq}`);
+      const row = await db.memberReward.create({
+        data: {
+          clinicId: clinic.id,
+          memberId: m.id,
+          programId: (
+            await db.onboardingProgram.findFirstOrThrow({ where: { clinicId: clinic.id } })
+          ).id,
+          kind: MemberRewardKind.VENTAJA,
+          sourceKey: `test:${kind}:${seq}`,
+          title: `Perk ${kind}`,
+          detail: {
+            perk: kind,
+            description: "x",
+            ...(kind === "sorpresa" ? { pool: [{ id: "a", name: "A" }] } : {})
+          },
+          expiresAt: new Date("2027-01-01T00:00:00Z")
+        }
+      });
+
+      return { m, v, row };
+    };
+
+    const redeemPerk = (p: Awaited<ReturnType<typeof perk>>, kind: string) =>
+      rewards.redeem({
+        clinicId: clinic.id,
+        rewardId: p.row.id,
+        visitId: p.v.visitId,
+        ...(kind === "sorpresa" ? { surpriseItem: "a" } : {})
+      });
+
+    afterEach(async () => {
+      await db.clinic.update({ where: { id: clinic.id }, data: { perkValues: Prisma.DbNull } });
+    });
+
+    it("counts nothing until the centre has put a value on that perk", async () => {
+      const p = await perk("diag");
+
+      await redeemPerk(p, "diag");
+
+      expect(await savingRows(p.m.id)).toHaveLength(0);
+    });
+
+    it("counts the value the centre set for that kind, and no other", async () => {
+      await db.clinic.update({
+        where: { id: clinic.id },
+        data: { perkValues: { diag: 4000, sorpresa: 2500 } }
+      });
+
+      const diag = await perk("diag");
+      const upgrade = await perk("mejora");
+      const surprise = await perk("sorpresa");
+
+      await redeemPerk(diag, "diag");
+      await redeemPerk(upgrade, "mejora");
+      await redeemPerk(surprise, "sorpresa");
+
+      expect(await savingRows(diag.m.id)).toMatchObject([{ kind: "PERK", cents: 4000 }]);
+      expect(await savingRows(upgrade.m.id)).toHaveLength(0);
+      expect(await savingRows(surprise.m.id)).toMatchObject([{ kind: "PERK", cents: 2500 }]);
+    });
+
+    it("never counts the double-points perk, even if a value is stored under its name", async () => {
+      await db.clinic.update({ where: { id: clinic.id }, data: { perkValues: { doble: 9999 } } });
+
+      const m = await makeMember();
+      const v = await pay(m.id, 65, `doble-${seq}`);
+      const row = await db.memberReward.create({
+        data: {
+          clinicId: clinic.id,
+          memberId: m.id,
+          programId: (
+            await db.onboardingProgram.findFirstOrThrow({ where: { clinicId: clinic.id } })
+          ).id,
+          kind: MemberRewardKind.VENTAJA,
+          sourceKey: `test:doble:${seq}`,
+          title: "Puntos dobles",
+          detail: { perk: "doble", description: "x" },
+          expiresAt: new Date("2027-01-01T00:00:00Z")
+        }
+      });
+
+      await expect(
+        rewards.redeem({ clinicId: clinic.id, rewardId: row.id, visitId: v.visitId })
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(await savingRows(m.id)).toHaveLength(0);
+    });
+  });
+
+  describe("the backfill of gifts already redeemed", () => {
+    it("writes a row per redeemed gift with a stored value, sets the total, and does nothing twice", async () => {
+      const m = await makeMember();
+      const v = await pay(m.id, 65, `bf-${seq}`);
+      const reward = await db.memberReward.findFirstOrThrow({
+        where: { memberId: m.id, kind: MemberRewardKind.PREMIO },
+        orderBy: { issuedAt: "asc" }
+      });
+      const cents = Math.round((reward.detail as { value: number }).value * 100);
+
+      // Redeemed the way it was before savings existed: no row, no total.
+      await db.memberReward.update({
+        where: { id: reward.id },
+        data: { redeemedAt: clock, redeemedVisitId: v.visitId }
+      });
+
+      const dry = await backfillSavings(db, { clinicId: clinic.id, apply: false });
+
+      expect(dry).toMatchObject({ counted: 1, members: 1, cents, written: 0 });
+      expect(await savingRows(m.id)).toHaveLength(0);
+
+      await backfillSavings(db, { clinicId: clinic.id, apply: true });
+      await backfillSavings(db, { clinicId: clinic.id, apply: true });
+
+      expect(await savingRows(m.id)).toHaveLength(1);
+      expect((await memberRow(m.id)).savingsCents).toBe(cents);
+    });
+
+    it("never counts a perk, and skips a gift with no stored value", async () => {
+      const m = await makeMember();
+      const v = await pay(m.id, 65, `bf-skip-${seq}`);
+      const reward = await db.memberReward.findFirstOrThrow({
+        where: { memberId: m.id, kind: MemberRewardKind.PREMIO }
+      });
+
+      await db.memberReward.update({
+        where: { id: reward.id },
+        data: { detail: { items: [] }, redeemedAt: clock, redeemedVisitId: v.visitId }
+      });
+
+      expect(await backfillSavings(db, { clinicId: clinic.id, apply: true })).toMatchObject({
+        counted: 0,
+        skipped: 1
+      });
+      expect((await memberRow(m.id)).savingsCents).toBe(0);
+    });
+  });
+
+  it("carries the retail value on the recurring and referral rewards, for the programme in force", () => {
+    expect(view.recurring.value).toBeGreaterThan(0);
+    expect(view.referral.length).toBeGreaterThan(0);
+    for (const step of view.referral) expect(step.value).toBeGreaterThan(0);
+  });
+
+  it("rejects a saving of zero, and a negative one that is not a correction, in the database", async () => {
+    const m = await makeMember();
+    const row = (kind: "GIFT" | "ADJUSTMENT", cents: number, key: string) =>
+      db.memberSaving.create({
+        data: { clinicId: clinic.id, memberId: m.id, kind, cents, sourceKey: key }
+      });
+
+    await expect(row("GIFT", 0, "z")).rejects.toThrow();
+    await expect(row("GIFT", -100, "n")).rejects.toThrow();
+    await expect(row("ADJUSTMENT", -100, "ok")).resolves.toMatchObject({ cents: -100 });
   });
 });

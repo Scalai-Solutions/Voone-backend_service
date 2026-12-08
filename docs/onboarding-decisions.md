@@ -122,8 +122,10 @@ reception screen already does it. The data model deliberately does not assume it
 - Redemption is **enforced by the backend, not by convention**: a reward can only be
   redeemed against a `PaidVisit` of the same member and centre, on the same Madrid calendar
   day, and the check reads rows the database holds.
-- Visits hold amounts and counts, never what was bought. Treatment names are special-category
-  data in this product, and a record that must be kept cannot also be erasable.
+- `PaidVisit` holds amounts and counts, never what was bought. The treatment name reception
+  picks is kept only in the points-ledger `reason` of the visit's credit (see
+  `PointsTransaction`), and the member's card shows it back to them (Nov 2026). The name can
+  reveal health information, so it is listed in the data-processing agreement.
 
 **Where.** `prisma/schema.prisma` (`PaidVisit`); `runtime/visit.service.ts`;
 `runtime/rules.ts` (`checkRedemption`); `runtime/decisions.ts`;
@@ -158,16 +160,26 @@ whole months by Madrid calendar date.
 
 **To change.** Replace what `PrismaProgramTierPort` passes as the tenure start date.
 
-### B4. Is the "3 products per year" limit calendar-year or rolling?
+### B4. Is the cosmetics limit 3 products per year, or per month?
 
-**Approach implemented.** Calendar year in Madrid: it is the reading the guide's section 6
-assumes, and a receptionist can apply it without a calculator. A rolling 12 months from tier
-entry would need a per-member anniversary that does not exist yet. The allowance is counted
-from recorded visits (`PaidVisit.discountedProducts`), resets at midnight on 1 January **in
-Madrid, not UTC**, and is zero in tiers with no discount.
+**Decided (Sergio, 2026-11-17): 3 products per calendar month, in every tier that has a
+discount.** The founders' guide said "3 products a year", and the club page of the first clinic
+mixed "al año" and "al mes"; Sergio confirmed per month.
 
-**Where.** `runtime/rules.ts` (`discountAllowance`, `discountWindowStart`);
-`src/common/utils/zoned-month.ts` (`startOfYearIn`).
+**Approach implemented.** Calendar month in Madrid: a receptionist can apply it without a
+calculator, and a rolling window needs a per-member anniversary that does not exist yet. The
+allowance is counted from recorded visits (`PaidVisit.discountedProducts`), resets at midnight on
+the 1st **in Madrid, not UTC**, and is zero in tiers with no discount. A visit is counted against
+the month it happened in (`discountWindowStart` to `discountWindowEnd`), so a visit entered late
+on the 1st for the 31st does not eat the new month's allowance.
+
+**Effect on money.** Members can now take up to 12 times as many discounted products. The
+calculator is unchanged: it prices the discount as a share of cosmetics spend, not from this cap.
+The benefit line ("hasta 3 productos al mes") is generated when read, so every programme shows
+the new wording at once; only a centre that reworded that line itself keeps its own text.
+
+**Where.** `runtime/rules.ts` (`discountAllowance`, `discountWindowStart`, `discountWindowEnd`);
+`benefit-lines.ts` (the line's wording).
 
 ### B5. Is progress shared across a group of centres?
 
@@ -577,6 +589,10 @@ system does not do. Up to 6 per tier, 80 characters each.
   and flagged. This supersedes the "Question for Sergio" in G5.
 - **Referral (G 29): keep the engine's rule.** The referred person starts with a welcome amount
   already earned; no ×1.5. The copy already says this.
+  **Update 2026-11-18: the welcome amount is a flat 15 € for every clinic** (Sergio), `P.welcomeProgress`.
+  It was half the first milestone, rounded to 5, which gave each clinic a different number. It is read
+  wherever it is shown, credited or costed, so a programme stored under the old rule says and pays 15
+  too; members already credited keep what they got.
   **Update 2026-10-29: this is reversed.** The product owner decided that a referred client earns
   ×2 on their FIRST payment visit, on top of the welcome credit (not ×1.5, and not instead of the
   welcome). The rules, as implemented (`runtime/double-points.ts`, the one place that decides):
@@ -608,3 +624,25 @@ system does not do. Up to 6 per tier, 80 characters each.
   treatment, so 60 € treatment + 40 € product = 100 € = 1000 points (a test pins it). Only
   pharmacological medicine and medical acts earn nothing, a legal constraint in Spain, so "money
   spent" excludes just those. G1's open question is closed and no new column is needed.
+
+## Part H: voiding a visit recorded by mistake (20 November 2026)
+
+Any staff member can take back a wrongly recorded visit within 24 hours. The row is kept and
+marked (`PaidVisit.voidedAt`, `voidedBy`, `voidReason`); `POST /clinics/:slug/visits/:visitId/void`.
+
+- **Taken back with new rows, nothing edited:** a negative `ADJUSTMENT` in the ledger
+  (`void:<visitId>`, which also lowers the tier like any correction), a negative `MemberSaving`
+  `ADJUSTMENT` for the discount, the bono session handed back (its number is freed, the bono
+  reopens), and the rewards its progress issued are closed (`expiresAt = now`) with their key
+  renamed `voided:<visitId>:<key>` so earning the same step again issues it again.
+- **Refused (409, in Spanish) when undoing it would be wrong, not merely untidy:** more than 24 h
+  since it was _recorded_ (`createdAt`, not the date entered, which can be back-dated); not the
+  client's latest visit (the next one's thresholds were worked out from this one); a reward it
+  issued was redeemed, or it redeemed something; it made a referral count for the referrer; the
+  points it gave were already spent. These are defaults, each a single check in `markVoided`.
+- **Every read of a client's visits skips a voided one:** revenue, top clients, the discount
+  allowance, the referral's first-treatment test, the history on the card and in the dashboard, and
+  the review-request, bono-inactive and referral-promo automations. The dashboard's "points
+  credited this month" subtracts the month's `void:` rows, because the original `EARN` row stays.
+- A retry with the voided visit's own idempotency key is refused (409): reception records the
+  corrected visit under a new key.

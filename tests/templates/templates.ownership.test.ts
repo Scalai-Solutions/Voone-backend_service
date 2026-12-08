@@ -20,6 +20,8 @@ vi.mock("../../src/modules/templates/templates.repository", () => ({
 
 vi.mock("../../src/infrastructure/database/prisma-client", () => ({
   prisma: {
+    // The sandbox scope check looks the clinic up; these clinics are real ones.
+    clinic: { findUnique: vi.fn(async () => null) },
     member: { count: vi.fn(async () => 0) },
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
       fn({ templateChange: { create: vi.fn() } })
@@ -47,7 +49,11 @@ const { templatesRepository, treatmentsRepository } =
   await import("../../src/modules/templates/templates.repository");
 const { templatesController } = await import("../../src/modules/templates/templates.controller");
 
-const MINE = { id: "00000000-0000-4000-8000-000000000001", clinicId: "clinic-mine" };
+const MINE = {
+  id: "00000000-0000-4000-8000-000000000001",
+  clinicId: "clinic-mine",
+  clinic: { isSandbox: false }
+};
 const THEIRS = { id: "00000000-0000-4000-8000-000000000002", clinicId: "clinic-theirs" };
 
 const BODY = {

@@ -1,5 +1,6 @@
 import { OnboardingProgramStatus, WalletProviderType, type PrismaClient } from "@prisma/client";
 
+import { config } from "../../config/env";
 import { prisma as defaultPrisma } from "../../infrastructure/database/prisma-client";
 import { programTemplateFor } from "../../wallet/engine/program-template";
 import { PrismaWalletSyncRepository } from "../../wallet/prisma-wallet-sync.repository";
@@ -73,10 +74,13 @@ export const refreshGoogleClasses = async ({
     if (!apply) continue;
 
     try {
-      await provider.refreshClass(programTemplateFor(walletClass.clinicTemplate), {
-        provider: WalletProviderType.GOOGLE,
-        externalId: walletClass.externalClassId
-      });
+      await provider.refreshClass(
+        programTemplateFor(walletClass.clinicTemplate, config.FRONTEND_URL),
+        {
+          provider: WalletProviderType.GOOGLE,
+          externalId: walletClass.externalClassId
+        }
+      );
       result.refreshed += 1;
     } catch (error) {
       result.failed += 1;

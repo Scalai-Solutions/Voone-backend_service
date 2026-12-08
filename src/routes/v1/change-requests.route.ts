@@ -36,6 +36,11 @@ export interface ChangeRequestsRouterDeps {
   /** Resolves a clinic slug to its id, or throws the 404 the rest of the API uses. */
   findClinic: (slug: string) => Promise<{ id: string }>;
   clinicExists: (clinicId: string) => Promise<boolean>;
+  /**
+   * Throws SANDBOX_ACTION_BLOCKED for a sandbox twin. Required, not optional, so a router built
+   * without it fails to compile instead of silently letting a twin file tickets with Voone.
+   */
+  assertNotSandbox: (clinicId: string) => Promise<void>;
   /** The staff key; defaults to STAFF_API_KEY. Injectable for tests. */
   staffKey?: string;
   /** Whether to refuse everything when no key is set; defaults to NODE_ENV === "production". */
@@ -131,7 +136,13 @@ export const createChangeRequestsRouter = (deps: ChangeRequestsRouterDeps): Rout
     asyncHandler(async (req, res) => {
       const actor = clinicActorOf(req);
       const clinic = await deps.findClinic(req.params.slug);
+
       const input = parse(createChangeRequestSchema, req.body);
+
+      // A ticket that waits for Voone is work and mail for Voone's people: a sandbox must not
+      // file one. A treatment or bono edit is applied at once to the clinic's own data (the
+      // twin's, in a sandbox) and mails nobody, so "try things in Modo prueba" keeps working.
+      if (!service.autoApproves(input.type)) await deps.assertNotSandbox(clinic.id);
 
       res.status(201).json(await service.create(clinic.id, actor, input));
     })

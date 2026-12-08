@@ -136,7 +136,8 @@ describe("ApplePassBuilder", () => {
     });
     expect(storeCard.headerFields[0]).toMatchObject({ key: "tier", label: "Nivel", value: "Gold" });
     expect(storeCard.secondaryFields.map((field) => field.key)).toEqual(["member", "memberNo"]);
-    expect(storeCard.backFields.map((field) => field.key)).toContain("memberCode");
+    // The member number is on the front (secondaryFields), not repeated on the back.
+    expect(storeCard.backFields.map((field) => field.key)).not.toContain("memberCode");
     expect(storeCard.backFields.map((field) => field.key)).not.toContain("redemptionCode");
     // No column backs credit or reward, so neither is invented; only the member number shows.
     expect(storeCard.auxiliaryFields ?? []).toEqual([]);

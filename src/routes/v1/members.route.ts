@@ -26,7 +26,9 @@ import {
 import { clientIp } from "../../common/utils/client-ip";
 import { config } from "../../config/env";
 import { prisma } from "../../infrastructure/database/prisma-client";
-import { findClinicBySlug } from "../../modules/clinics/clinic.service";
+import { findClinicBySlug, findClinicForStaff } from "../../modules/clinics/clinic.service";
+import { googleIsPreviewOnly } from "../../modules/sandbox/sandbox.google-preview";
+import { billing } from "./billing.module";
 import { withMemberCode } from "../../modules/members/member-code";
 import { OnboardingError } from "../../modules/onboarding/onboarding.service";
 import {
@@ -301,6 +303,10 @@ const installUrlFor = (artifact: InstallArtifact, code: string): string | null =
   return frontendUrl(`/api/wallet/passes/${encodeURIComponent(code)}/apple`);
 };
 
+/** The response key, present only when a preview stands in for Google: real clinics never get it. */
+const googlePreviewKey = (wallet: { googlePreview?: true }): { googlePreview?: true } =>
+  wallet.googlePreview ? { googlePreview: true } : {};
+
 const issueWalletPasses = async (memberId: string) => {
   if (!config.CARD_REDEMPTION_SECRET) {
     throw new WalletConfigurationError(
@@ -332,7 +338,10 @@ const issueWalletPasses = async (memberId: string) => {
     apple: { available: false, url: null as string | null }
   };
 
-  const enabledProviders = registry.enabled();
+  const googlePreview = googleIsPreviewOnly(member.clinic);
+  const enabledProviders = registry
+    .enabled()
+    .filter((provider) => !(googlePreview && provider.provider === WalletProviderType.GOOGLE));
 
   if (enabledProviders.length === 0) {
     throw new WalletConfigurationError("No Wallet provider is configured for pass creation");
@@ -385,7 +394,8 @@ const issueWalletPasses = async (memberId: string) => {
   return {
     addToWalletUrl: frontendUrl(`/wallet/add/${encodeURIComponent(code)}`),
     code,
-    passes
+    passes,
+    ...(googlePreview ? { googlePreview: true as const } : {})
   };
 };
 
@@ -460,7 +470,7 @@ membersRouter.post(
   "/clinics/:slug/members/pass",
   requireStaff,
   asyncHandler(async (req, res) => {
-    const clinic = await findClinicBySlug(prisma, req.params.slug);
+    const clinic = await findClinicForStaff(prisma, req.params.slug);
     const parsed = staffMemberSchema.safeParse(req.body);
 
     if (!parsed.success) {
@@ -481,6 +491,10 @@ membersRouter.post(
         ]
       }
     });
+
+    // A clinic whose payment is not in order adds no new members. An existing one, matched by email
+    // or phone above, is only updated, as before.
+    if (!existing) await billing?.guard.assertCanOperate(clinic.id);
 
     const member = existing
       ? await prisma.member.update({
@@ -542,7 +556,7 @@ membersRouter.post(
   "/clinics/:slug/members/:memberId/pass",
   requireStaff,
   asyncHandler(async (req, res) => {
-    const clinic = await findClinicBySlug(prisma, req.params.slug);
+    const clinic = await findClinicForStaff(prisma, req.params.slug);
     const member = await findMemberForSummary(req.params.memberId);
 
     if (member.clinicId !== clinic.id || member.erasedAt) {
@@ -551,7 +565,11 @@ membersRouter.post(
 
     const wallet = await issueWalletPasses(member.id);
 
-    res.json({ addToWalletUrl: wallet.addToWalletUrl, passes: wallet.passes });
+    res.json({
+      addToWalletUrl: wallet.addToWalletUrl,
+      passes: wallet.passes,
+      ...googlePreviewKey(wallet)
+    });
   })
 );
 
@@ -559,7 +577,7 @@ membersRouter.post(
   "/clinics/:slug/members/:memberId/pass/email",
   requireStaff,
   asyncHandler(async (req, res) => {
-    const clinic = await findClinicBySlug(prisma, req.params.slug);
+    const clinic = await findClinicForStaff(prisma, req.params.slug);
     const member = await findMemberForSummary(req.params.memberId);
 
     if (member.clinicId !== clinic.id || member.erasedAt) {
@@ -570,6 +588,21 @@ membersRouter.post(
 
     if (!wallet.addToWalletUrl) {
       throw new WalletConfigurationError("Wallet pass link could not be generated");
+    }
+
+    // A sandbox never mails a person: its members are made up (or a real client's address typed
+    // into test mode). The link is handed back for the screen to show as a QR and a link instead.
+    if (clinic.isSandbox) {
+      res.json({
+        status: "skipped",
+        email: member.email ?? null,
+        emailSent: false,
+        addToWalletUrl: wallet.addToWalletUrl,
+        passes: wallet.passes,
+        ...googlePreviewKey(wallet)
+      });
+
+      return;
     }
 
     if (!member.email) {
@@ -591,7 +624,7 @@ membersRouter.get(
   "/clinics/:slug/members/lookup",
   requireStaff,
   asyncHandler(async (req, res) => {
-    const clinic = await findClinicBySlug(prisma, req.params.slug);
+    const clinic = await findClinicForStaff(prisma, req.params.slug);
     const parsed = codeSchema.safeParse(typeof req.query.code === "string" ? req.query.code : "");
 
     if (!parsed.success) {
@@ -613,7 +646,7 @@ membersRouter.post(
   "/clinics/:slug/members/:memberId/points",
   requireStaff,
   asyncHandler(async (req, res) => {
-    const clinic = await findClinicBySlug(prisma, req.params.slug);
+    const clinic = await findClinicForStaff(prisma, req.params.slug);
     const parsed = creditSchema.safeParse(req.body);
 
     if (!parsed.success) {
@@ -750,7 +783,8 @@ membersRouter.post(
   asyncHandler(async (req, res) => {
     // The clinic is resolved before the body is validated: an unknown slug is a 404
     // whatever was submitted, and there is no point reporting field errors for a clinic
-    // that does not exist.
+    // that does not exist. The PUBLIC resolver, even for a staff entry: a sandbox twin is never
+    // signed up to from here (staff add test members through /members/pass).
     const clinic = await findClinicBySlug(prisma, req.params.slug);
 
     const parsed = membershipSignupSchema.safeParse(req.body);
@@ -800,7 +834,9 @@ membersRouter.post(
       prisma,
       clinic,
       parsed.data,
-      parsed.data.consentSource ?? "qr_signup"
+      parsed.data.consentSource ?? "qr_signup",
+      undefined,
+      billing?.guard
     );
 
     /**

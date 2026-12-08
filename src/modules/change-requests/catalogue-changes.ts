@@ -8,9 +8,14 @@ import {
 } from "../../common/errors/treatment.errors";
 import { createPlan, removePlan, updatePlan, type BonoPlanRow } from "../bonos/bono-plan.service";
 import {
+  createProduct,
   createTreatment,
+  isProductRow,
+  listProducts,
   listTreatments,
+  removeProduct,
   removeTreatment,
+  updateProduct,
   updateTreatment,
   usesCatalogue,
   type TreatmentRow
@@ -27,7 +32,7 @@ import type { ChangeRequestDetail } from "./service";
 export type AppliedAction = "created" | "updated" | "removed" | "deleted" | "retired";
 
 export interface AppliedChange {
-  kind: "treatment" | "bono";
+  kind: "treatment" | "product" | "bono";
   action: AppliedAction;
   /** One line, also used as the resolution note when the admin writes none. */
   summary: string;
@@ -40,11 +45,18 @@ export interface ImpactOptions {
   db?: PrismaClient;
   /** True once the change is (about to be) made: the wording changes from "will" to "changed". */
   applied?: boolean;
+  /** The admin reads English; the centre, told about its own change, reads Spanish. */
+  language?: "en" | "es";
 }
 
 export interface ApplyChangeOptions {
   /** For a SERVICE_ADD whose ticket has no category: where to file it. */
   categoryId?: string;
+  /**
+   * Let the catalogue's own refusals (Spanish, with their own status) through as they are, instead
+   * of wrapping them in the admin's English conflict. For the centre making its own change.
+   */
+  plainErrors?: boolean;
 }
 
 export interface CatalogueChanges {
@@ -73,12 +85,25 @@ export const APPLICABLE_TYPES: ReadonlySet<string> = new Set([
   "BONO"
 ]);
 
+/**
+ * The tickets a centre's own change files and applies in the same moment, with nobody at Voone in
+ * between: treatments and bono plans. Rewards, levels and anything else still wait for Voone.
+ */
+export const AUTO_APPROVED_TYPES: ReadonlySet<string> = new Set([
+  "SERVICE_ADD",
+  "SERVICE_EDIT",
+  "SERVICE_REMOVE",
+  "BONO"
+]);
+
 /** Tickets that change the treatment catalogue the programme was built from. */
 const CATALOGUE_TYPES: ReadonlySet<string> = new Set([
   "SERVICE_ADD",
   "SERVICE_EDIT",
   "SERVICE_REMOVE"
 ]);
+
+const PRODUCT_FIELDS_MESSAGE = "Un producto solo tiene nombre y precio.";
 
 const refused = (message: string) =>
   new ChangeRequestConflictError("CHANGE_REQUEST_APPLY_FAILED", message);
@@ -134,6 +159,8 @@ export class PrismaCatalogueChanges implements CatalogueChanges {
     }
 
     if (str(fieldsOf(ticket.proposed).categoryId)) return false;
+    // A product's category is always the retail one.
+    if (fieldsOf(ticket.proposed).isProduct === true) return false;
 
     return usesCatalogue(this.db, ticket.clinicId);
   }
@@ -149,17 +176,26 @@ export class PrismaCatalogueChanges implements CatalogueChanges {
     try {
       switch (ticket.type) {
         case "SERVICE_ADD":
-          return await this.addTreatment(db, ticket.clinicId, proposed, options.categoryId);
+          return proposed.isProduct === true
+            ? await this.addProduct(db, ticket.clinicId, proposed)
+            : await this.addTreatment(db, ticket.clinicId, proposed, options.categoryId);
         case "SERVICE_EDIT":
-          return await this.editTreatment(db, ticket.clinicId, str(target.treatmentId), proposed);
+          // Products and treatments share the target key: the row itself says which it is.
+          return (await this.targetsProduct(db, ticket.clinicId, str(target.treatmentId)))
+            ? await this.editProduct(db, ticket.clinicId, str(target.treatmentId), proposed)
+            : await this.editTreatment(db, ticket.clinicId, str(target.treatmentId), proposed);
         case "SERVICE_REMOVE":
-          return await this.removeTreatment(db, ticket.clinicId, str(target.treatmentId));
+          return (await this.targetsProduct(db, ticket.clinicId, str(target.treatmentId)))
+            ? await this.removeProduct(db, ticket.clinicId, str(target.treatmentId))
+            : await this.removeTreatment(db, ticket.clinicId, str(target.treatmentId));
         case "BONO":
           return await this.changeBono(db, ticket.clinicId, str(target.bonoId), proposed);
         default:
           throw refused(`Requests of type ${ticket.type} cannot be applied automatically.`);
       }
     } catch (error) {
+      if (options.plainErrors) throw error;
+
       return asRefusal(error);
     }
   }
@@ -180,10 +216,13 @@ export class PrismaCatalogueChanges implements CatalogueChanges {
 
       if (!program) return null;
 
+      const spanish = options.language === "es";
       const warnings = [
-        applied
-          ? `The catalogue changed since the active programme (v${program.version}) was built: consider recalibrating.`
-          : `Applying this will change the catalogue compared with the active programme (v${program.version}): consider recalibrating.`
+        spanish
+          ? `El catálogo ha cambiado desde que se creó el programa activo (v${program.version}): conviene recalibrarlo.`
+          : applied
+            ? `The catalogue changed since the active programme (v${program.version}) was built: consider recalibrating.`
+            : `Applying this will change the catalogue compared with the active programme (v${program.version}): consider recalibrating.`
       ];
       const treatmentId = str(fieldsOf(ticket.targetRef).treatmentId);
 
@@ -193,7 +232,7 @@ export class PrismaCatalogueChanges implements CatalogueChanges {
           select: { externalId: true }
         });
 
-        if (row) warnings.push(...rewardsUsing(program.output, row.externalId));
+        if (row) warnings.push(...rewardsUsing(program.output, row.externalId, options.language));
       }
 
       return warnings;
@@ -219,7 +258,8 @@ export class PrismaCatalogueChanges implements CatalogueChanges {
       name: proposed.name as string,
       priceEuro: proposed.priceEuro as number,
       // What the owner asked for wins; the admin's category only fills in when there is none.
-      categoryId: str(proposed.categoryId) ?? categoryOverride
+      categoryId: str(proposed.categoryId) ?? categoryOverride,
+      ...(typeof proposed.prize === "boolean" ? { prize: proposed.prize } : {})
     });
 
     return {
@@ -251,13 +291,13 @@ export class PrismaCatalogueChanges implements CatalogueChanges {
     proposed: Fields
   ): Promise<AppliedChange> {
     const before = await this.existingTreatment(db, clinicId, id);
-    const patch = only(proposed, ["name", "priceEuro", "categoryId"]);
+    const patch = only(proposed, ["name", "priceEuro", "categoryId", "prize"]);
     const treatment = await updateTreatment(db, clinicId, before.id, patch);
 
     return {
       kind: "treatment",
       action: "updated",
-      summary: `Updated treatment "${before.name}" (${describe(patch, { name: "name", priceEuro: "price", categoryId: "category" })})`,
+      summary: `Updated treatment "${before.name}" (${describe(patch, { name: "name", priceEuro: "price", categoryId: "category", prize: "prize" })})`,
       treatment
     };
   }
@@ -275,6 +315,93 @@ export class PrismaCatalogueChanges implements CatalogueChanges {
       kind: "treatment",
       action: "removed",
       summary: `Removed treatment "${before.name}"`,
+      treatment: before
+    };
+  }
+
+  /* ---- retail products (catalogue rows with isProduct, edited through the same tickets) ---- */
+
+  private async targetsProduct(
+    db: PrismaClient,
+    clinicId: string,
+    id: string | undefined
+  ): Promise<boolean> {
+    return id ? isProductRow(db, clinicId, id) : false;
+  }
+
+  private async addProduct(
+    db: PrismaClient,
+    clinicId: string,
+    proposed: Fields
+  ): Promise<AppliedChange> {
+    // The request schema refuses this; said again here so no path can drop the fields silently.
+    if (proposed.categoryId !== undefined || proposed.prize !== undefined) {
+      throw new TreatmentValidationError(PRODUCT_FIELDS_MESSAGE);
+    }
+
+    const product = await createProduct(db, clinicId, {
+      name: proposed.name as string,
+      priceEuro: proposed.priceEuro as number
+    });
+
+    return {
+      kind: "product",
+      action: "created",
+      summary: `Added product "${product.name}" (${product.priceEuro} EUR)`,
+      treatment: product
+    };
+  }
+
+  private async existingProduct(
+    db: PrismaClient,
+    clinicId: string,
+    id: string | undefined
+  ): Promise<TreatmentRow> {
+    const before = id ? (await listProducts(db, clinicId)).find((row) => row.id === id) : undefined;
+
+    if (!before) throw new TreatmentNotFoundError();
+
+    return before;
+  }
+
+  private async editProduct(
+    db: PrismaClient,
+    clinicId: string,
+    id: string | undefined,
+    proposed: Fields
+  ): Promise<AppliedChange> {
+    const before = await this.existingProduct(db, clinicId, id);
+
+    // Said out loud rather than dropped: a ticket that only changed these would otherwise
+    // resolve as a change that did nothing.
+    if (proposed.categoryId !== undefined || proposed.prize !== undefined) {
+      throw new TreatmentValidationError(PRODUCT_FIELDS_MESSAGE);
+    }
+
+    const patch = only(proposed, ["name", "priceEuro"]);
+    const product = await updateProduct(db, clinicId, before.id, patch);
+
+    return {
+      kind: "product",
+      action: "updated",
+      summary: `Updated product "${before.name}" (${describe(patch, { name: "name", priceEuro: "price" })})`,
+      treatment: product
+    };
+  }
+
+  private async removeProduct(
+    db: PrismaClient,
+    clinicId: string,
+    id: string | undefined
+  ): Promise<AppliedChange> {
+    const before = await this.existingProduct(db, clinicId, id);
+
+    await removeProduct(db, clinicId, before.id);
+
+    return {
+      kind: "product",
+      action: "removed",
+      summary: `Removed product "${before.name}"`,
       treatment: before
     };
   }
@@ -338,7 +465,11 @@ export class PrismaCatalogueChanges implements CatalogueChanges {
 }
 
 /** Live rewards whose items include the treatment (by the catalogue row's externalId). */
-export const rewardsUsing = (output: Prisma.JsonValue, externalId: string): string[] => {
+export const rewardsUsing = (
+  output: Prisma.JsonValue,
+  externalId: string,
+  language: "en" | "es" = "en"
+): string[] => {
   const program = fieldsOf(output);
   const uses = (option: unknown): boolean => {
     const items = fieldsOf(option).items;
@@ -360,7 +491,9 @@ export const rewardsUsing = (output: Prisma.JsonValue, externalId: string): stri
 
     if (uses(o)) {
       lines.push(
-        `Milestone ${String(fieldsOf(m).n)} reward "${title(o, label)}" uses this treatment.`
+        language === "es"
+          ? `El premio del hito ${String(fieldsOf(m).n)}, «${title(o, label)}», usa este tratamiento.`
+          : `Milestone ${String(fieldsOf(m).n)} reward "${title(o, label)}" uses this treatment.`
       );
     }
   }
@@ -369,7 +502,9 @@ export const rewardsUsing = (output: Prisma.JsonValue, externalId: string): stri
 
   if (uses(recurring.o)) {
     lines.push(
-      `The recurring reward "${title(recurring.o, recurring.label)}" uses this treatment.`
+      language === "es"
+        ? `El premio recurrente, «${title(recurring.o, recurring.label)}», usa este tratamiento.`
+        : `The recurring reward "${title(recurring.o, recurring.label)}" uses this treatment.`
     );
   }
 

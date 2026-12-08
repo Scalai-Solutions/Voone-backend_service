@@ -24,6 +24,12 @@ export const NEXT_REWARD_MODULE_HEADER = "Próxima recompensa";
 /** The per-member module with the member's code and sign-up link, to recommend the clinic. */
 export const REFERRAL_MODULE_ID = "referral";
 export const REFERRAL_MODULE_HEADER = "Recomienda";
+/** The per-member module with the latest movements, the same lines as the back of the Apple pass. */
+export const HISTORY_MODULE_ID = "history";
+export const HISTORY_MODULE_HEADER = "Historial";
+/** The per-member module with what the programme has saved them, on the front beside the rewards count. */
+export const SAVINGS_MODULE_ID = "savings";
+export const SAVINGS_MODULE_HEADER = "Ahorro";
 
 /**
  * How many rewards are waiting, on the front of the card. A text module, not secondaryLoyaltyPoints:
@@ -180,11 +186,21 @@ export const createObject = async (input: LoyaltyObjectInput): Promise<void> => 
   }
 };
 
+/** The balance Google holds, whichever of its three number fields it was written in. */
+const balanceOf = (points: GoogleLoyaltyPoints | undefined): number | undefined => {
+  const raw = points?.balance?.string ?? points?.balance?.int ?? points?.balance?.double;
+  const value = raw === undefined ? Number.NaN : Number(raw);
+
+  return Number.isFinite(value) ? value : undefined;
+};
+
 export const patchObject = async (objectId: string, patch: LoyaltyObjectPatch): Promise<void> => {
   assertIssuerScopedId(objectId, "objectId");
 
   const client = getAuthenticatedClient();
   const body: GoogleLoyaltyObjectPatchRequest = {};
+  // Set when the object, as Google holds it, is behind this patch: more points, or another tier.
+  let risen = false;
 
   if (
     patch.loyaltyPointsBalance !== undefined ||
@@ -193,7 +209,9 @@ export const patchObject = async (objectId: string, patch: LoyaltyObjectPatch): 
     patch.tierBenefits !== undefined ||
     patch.boost !== undefined ||
     patch.nextReward !== undefined ||
-    patch.referral !== undefined
+    patch.referral !== undefined ||
+    patch.history !== undefined ||
+    patch.savings !== undefined
   ) {
     // A PATCH of textModulesData REPLACES the whole array, so the object is read first and the
     // changed modules are merged into what it holds: nothing the object already carries is lost.
@@ -201,6 +219,20 @@ export const patchObject = async (objectId: string, patch: LoyaltyObjectPatch): 
       `/loyaltyObject/${encodeURIComponent(objectId)}`
     );
     const existingTextModules = existingObject.textModulesData ?? [];
+
+    if (patch.notifyOnRise) {
+      const previousPoints = balanceOf(existingObject.loyaltyPoints);
+      const previousTier = existingTextModules.find((module) => module.id === "tier")?.body;
+
+      // Nothing to compare against is not a rise: a card with no recorded balance or tier yet is
+      // being filled in, not earned on.
+      risen =
+        (patch.loyaltyPointsBalance !== undefined &&
+          previousPoints !== undefined &&
+          patch.loyaltyPointsBalance > previousPoints) ||
+        (patch.tier !== undefined && previousTier !== undefined && previousTier !== patch.tier);
+    }
+
     const existingHeaderFor = (id: string, fallback: string): string =>
       existingTextModules.find((module) => module.id === id)?.header ?? fallback;
 
@@ -246,6 +278,12 @@ export const patchObject = async (objectId: string, patch: LoyaltyObjectPatch): 
         : []),
       ...(patch.referral
         ? [{ id: REFERRAL_MODULE_ID, header: REFERRAL_MODULE_HEADER, body: patch.referral.text }]
+        : []),
+      ...(patch.history
+        ? [{ id: HISTORY_MODULE_ID, header: HISTORY_MODULE_HEADER, body: patch.history.text }]
+        : []),
+      ...(patch.savings
+        ? [{ id: SAVINGS_MODULE_ID, header: SAVINGS_MODULE_HEADER, body: patch.savings.text }]
         : [])
     ]);
     // The merge keeps modules it does not know, so a stale optional module is dropped by name.
@@ -253,7 +291,9 @@ export const patchObject = async (objectId: string, patch: LoyaltyObjectPatch): 
       ...(patch.tierBenefits === null ? [TIER_BENEFITS_MODULE_ID] : []),
       ...(patch.boost === null ? [BOOST_MODULE_ID] : []),
       ...(patch.nextReward === null ? [NEXT_REWARD_MODULE_ID] : []),
-      ...(patch.referral === null ? [REFERRAL_MODULE_ID] : [])
+      ...(patch.referral === null ? [REFERRAL_MODULE_ID] : []),
+      ...(patch.history === null ? [HISTORY_MODULE_ID] : []),
+      ...(patch.savings === null ? [SAVINGS_MODULE_ID] : [])
     ];
     const next = merged.filter((module) => !staleIds.includes(module.id));
 
@@ -297,7 +337,8 @@ export const patchObject = async (objectId: string, patch: LoyaltyObjectPatch): 
     body.rewardsTier = patch.tier;
   }
 
-  if (patch.notify) {
+  // Ephemeral on Google's side: it must be on the very request that should notify.
+  if (patch.notify || risen) {
     body.notifyPreference = "notifyOnUpdate";
   }
 
@@ -518,6 +559,12 @@ const toGoogleLoyaltyObjectBody = (input: LoyaltyObjectInput): GoogleLoyaltyObje
         : []),
       ...(input.referral
         ? [{ id: REFERRAL_MODULE_ID, header: REFERRAL_MODULE_HEADER, body: input.referral.text }]
+        : []),
+      ...(input.history
+        ? [{ id: HISTORY_MODULE_ID, header: HISTORY_MODULE_HEADER, body: input.history.text }]
+        : []),
+      ...(input.savings
+        ? [{ id: SAVINGS_MODULE_ID, header: SAVINGS_MODULE_HEADER, body: input.savings.text }]
         : [])
     ],
     linksModuleData: toReferralLinks(input.referral?.url),

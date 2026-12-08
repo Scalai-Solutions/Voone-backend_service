@@ -48,6 +48,27 @@ export const answersSchema = z.object({
   members: z.enum(["m1", "m2", "m3", "m4"]).optional()
 });
 
+/**
+ * The body of "make a draft" and "preview": the answers, and optionally which generator builds it
+ * and where the first Bronce milestone sits (the new generator only; 1 or 1.25 visits). Staff
+ * choose them while onboarding a clinic. They are options, not answers: `splitDraftBody` keeps them
+ * out of the answers that are stored, so a redraft replays the answers and never an option.
+ */
+export const draftBodySchema = answersSchema.extend({
+  generator: z.enum(["v1", "v2"], { message: "El generador tiene que ser v1 o v2" }).optional(),
+  firstMilestoneVisits: z
+    .union([z.literal(1), z.literal(1.25)], {
+      message: "El primer premio puede estar a 1 o a 1,25 visitas"
+    })
+    .optional()
+});
+
+export const splitDraftBody = (body: z.infer<typeof draftBodySchema>) => {
+  const { generator, firstMilestoneVisits, ...answers } = body;
+
+  return { answers, options: { generator, firstMilestoneVisits } };
+};
+
 const catalogItemShape = {
   externalId: z.string().trim().min(1).max(64).optional(),
   name: z.string().trim().min(1, "Falta el nombre").max(120, "El nombre es demasiado largo"),
@@ -68,7 +89,8 @@ const catalogItemShape = {
     .max(1, "El coste es un porcentaje entre 0 y 1")
     .nullable()
     .optional(),
-  estimated: z.boolean().optional()
+  estimated: z.boolean().optional(),
+  prize: z.boolean().nullable().optional()
 };
 
 export const catalogItemSchema = z.object(catalogItemShape);
@@ -116,7 +138,17 @@ const lineSchema = z.object({
   amountEuro: z
     .number({ message: "El importe tiene que ser un número" })
     .min(0, "El importe no puede ser negativo")
-    .max(100_000, "El importe es demasiado alto")
+    .max(100_000, "El importe es demasiado alto"),
+  /**
+   * Set on a cosmetics line bought at the tier discount: what that product costs at list price,
+   * before the discount. It is what the member's savings are worked out from, and its presence is
+   * what marks the line as a discounted product.
+   */
+  discountedListPriceEuro: z
+    .number({ message: "El precio de lista tiene que ser un número" })
+    .positive("El precio de lista tiene que ser mayor que cero")
+    .max(100_000, "El precio de lista es demasiado alto")
+    .optional()
 });
 
 /** The multipliers reception's slider offers; it flags its flat extra so a x2 can ignore it. */
@@ -167,8 +199,14 @@ export const visitSchema = z.discriminatedUnion("kind", [
 ]);
 
 export const redeemSchema = z.object({
-  visitId: z.string().min(1, "Indica la visita en la que se canjea"),
+  // Optional: a reward can be redeemed with or without a visit (see checkRedemption).
+  visitId: z.string().min(1).optional(),
   surpriseItem: z.string().min(1).max(64).optional()
+});
+
+/** Taking back a visit recorded by mistake. The reason is optional and only kept on the row. */
+export const voidVisitSchema = z.object({
+  reason: z.string().trim().max(200).optional()
 });
 
 /** Both optional: an absent figure means "the default for this programme". */
@@ -177,19 +215,20 @@ export const calculatorSchema = z.object({
   ticket: z.number({ message: "El ticket medio tiene que ser un número" }).optional()
 });
 
-export const tierBenefitsSchema = z.object({
-  benefits: z
-    .array(
-      z.string().trim().min(1, "Un beneficio no puede estar vacío").max(80, "Máximo 80 caracteres")
-    )
-    .max(6, "Máximo 6 beneficios por nivel")
-});
+/**
+ * What each kind of perk is worth to a member, in euros, for the savings total. A key left out keeps
+ * its value; null or 0 clears it. The double-points perk is not among them: it is points, not money.
+ */
+const perkValueEuro = z
+  .number({ message: "El valor tiene que ser un número" })
+  .min(0, "El valor no puede ser negativo")
+  .max(10_000, "El valor es demasiado alto")
+  .nullable()
+  .optional();
 
-/** Either one of the engine's two alternatives, or any catalogue item by its id. */
-export const swapSchema = z.union([
-  z.object({ alternative: z.number().int().min(0).max(1) }),
-  z.object({ itemId: z.string().trim().min(1).max(64) })
-]);
+export const perkValuesSchema = z
+  .object({ diag: perkValueEuro, mejora: perkValueEuro, sorpresa: perkValueEuro })
+  .strict();
 
 /**
  * A text the centre writes for a reward. Trimmed, never empty, no control characters (a pasted
@@ -207,10 +246,129 @@ const text = (max: number, what: string) =>
     .max(max, `${what}: máximo ${max} caracteres`)
     .regex(NO_CONTROL, `${what}: contiene caracteres no permitidos`);
 
+/**
+ * Characters that show nothing or change how the text around them reads: zero-width and
+ * direction marks (U+200B-200F), bidi embeddings and overrides (U+202A-202E, U+2066-2069), the
+ * word joiner (U+2060) and the byte-order mark (U+FEFF). A line a member reads on her pass could
+ * otherwise say one thing and display another, or look blank.
+ */
+const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/;
+
+/** The most lines and characters a tier's free text may have: what a pass line holds (120). */
+export const MAX_TIER_BENEFITS = 10;
+export const MAX_TIER_BENEFIT_TEXT = 120;
+
+/**
+ * The free-text lines of a tier, written by the centre. Same character rules as any text a member
+ * reads on her pass: trimmed, never empty, no control or invisible characters.
+ */
+export const tierBenefitsSchema = z.object({
+  benefits: z
+    .array(
+      text(MAX_TIER_BENEFIT_TEXT, "El beneficio").refine((value) => !INVISIBLE.test(value), {
+        message: "El beneficio: contiene caracteres no permitidos"
+      })
+    )
+    .max(MAX_TIER_BENEFITS, `Máximo ${MAX_TIER_BENEFITS} beneficios por nivel`)
+});
+
 const milestoneNumber = z
   .number({ message: "milestone: indica un número de hito válido" })
   .int("milestone: indica un número de hito válido")
   .min(1, "milestone: indica un número de hito válido");
+
+/** The most a free-text reward may be priced at, in euros: a typo guard, as for any price. */
+export const MAX_FREE_REWARD_EURO = 10_000;
+
+/**
+ * What a milestone's reward becomes: one of the engine's two alternatives, any catalogue item by
+ * its id (a treatment or a product: which one it is follows from the item), double points, a
+ * surprise, or a free text with its price.
+ */
+const itemChoice = z.object({ itemId: z.string().trim().min(1).max(64) });
+
+const freeChoice = z.object({
+  kind: z.literal("libre"),
+  name: text(120, "El premio"),
+  priceEuro: z
+    .number({ message: "El precio del premio: tiene que ser un número" })
+    .positive("El precio del premio: tiene que ser mayor que 0")
+    .max(MAX_FREE_REWARD_EURO, `El precio del premio: máximo ${MAX_FREE_REWARD_EURO} €`)
+    .refine(
+      (euro) => Math.abs(Math.round(euro * 100) - euro * 100) < 1e-6,
+      "El precio del premio: como mucho dos decimales"
+    )
+});
+
+const specialChoice = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("doble") }),
+  z.object({ kind: z.literal("sorpresa") }),
+  freeChoice
+]);
+
+export const swapSchema = z.union([
+  z.object({ alternative: z.number().int().min(0).max(1) }),
+  itemChoice,
+  specialChoice
+]);
+
+/**
+ * A tier's real rules (see tier-rules.ts). Anything left out stays as it is. The multiplier runs
+ * from ×1 to ×3 in tenths, the discount from 0 to 50 whole percent, and the birthday gift is a
+ * catalogue item, a free text with its price, or null for no gift.
+ */
+export const tierRulesSchema = z
+  .object({
+    multiplier: z
+      .number({ message: "El multiplicador: tiene que ser un número" })
+      .min(1, "El multiplicador: como mínimo ×1")
+      .max(3, "El multiplicador: como mucho ×3")
+      .refine(
+        (mult) => Math.abs(Math.round(mult * 10) - mult * 10) < 1e-6,
+        "El multiplicador: como mucho un decimal"
+      )
+      .optional(),
+    discountPercent: z
+      .number({ message: "El descuento: tiene que ser un número" })
+      .int("El descuento: tiene que ser un porcentaje entero")
+      .min(0, "El descuento: como mínimo 0%")
+      .max(50, "El descuento: como mucho 50%")
+      .optional(),
+    birthday: z.union([itemChoice, freeChoice]).nullable().optional(),
+    /** The tier's whole free-text list; when sent, it replaces every text-only line (tier-rules.ts). */
+    freeText: tierBenefitsSchema.shape.benefits.optional()
+  })
+  .refine(
+    (body) =>
+      body.multiplier !== undefined ||
+      body.discountPercent !== undefined ||
+      body.birthday !== undefined ||
+      body.freeText !== undefined,
+    "No hay nada que cambiar"
+  );
+
+/** What the reward after Diamante becomes: the panel's choices (it has no engine alternatives). */
+export const recurringSchema = z.union([itemChoice, specialChoice]);
+
+/** The spend, in whole euros paid, at which a row is reached. The programme sets the real limits. */
+const realSpend = z
+  .number({ message: "El gasto: tiene que ser un número" })
+  .int("El gasto: tiene que ser un número entero de euros")
+  .min(1, "El gasto: tiene que ser mayor que 0")
+  .max(1_000_000, "El gasto: demasiado alto");
+
+export const thresholdSchema = z.object({ realSpend });
+
+/** A reward added to a tier band (1 Bronce to 4 Platino), at a spend, as one of the panel's choices. */
+export const addMilestoneSchema = z.object({
+  band: z
+    .number({ message: "band: indica un nivel válido" })
+    .int("band: indica un nivel válido")
+    .min(1, "band: indica un nivel válido")
+    .max(4, "band: indica un nivel válido"),
+  realSpend,
+  choice: z.union([itemChoice, specialChoice])
+});
 
 /** Texts editable on a draft. Anything omitted is left as it is. */
 export const textsSchema = z
@@ -257,14 +415,6 @@ export const textsSchema = z
       body.recurring !== undefined,
     { message: "No hay nada que cambiar" }
   );
-
-/**
- * Characters that show nothing or change how the text around them reads: zero-width and
- * direction marks (U+200B-200F), bidi embeddings and overrides (U+202A-202E, U+2066-2069), the
- * word joiner (U+2060) and the byte-order mark (U+FEFF). A line a member reads on her pass could
- * otherwise say one thing and display another, or look blank.
- */
-const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/;
 
 /** The longest an overridden line may be: the longest line a card carries (TIER_BENEFIT_LINE_MAX). */
 export const MAX_OVERRIDE_TEXT = 120;

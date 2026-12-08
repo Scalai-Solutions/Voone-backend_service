@@ -92,6 +92,10 @@ export interface LoyaltyObjectInput {
   nextReward?: LoyaltyOptionalModuleInput;
   /** Absent when the card has no referral share: the object then carries no `referral` module. */
   referral?: LoyaltyReferralInput;
+  /** Absent when the member has no movements yet: the object then carries no `history` module. */
+  history?: LoyaltyOptionalModuleInput;
+  /** Absent until the member has saved something: the object then carries no `savings` module. */
+  savings?: LoyaltyOptionalModuleInput;
 }
 
 /** The referral module's text, and the sign-up link as a tappable link on the pass. */
@@ -114,5 +118,15 @@ export type LoyaltyObjectPatch = Partial<
   nextReward?: LoyaltyOptionalModuleInput | null;
   /** The module and link; `null` REMOVES both (the card no longer has a share link). */
   referral?: LoyaltyReferralInput | null;
+  /** The module's text; `null` REMOVES a stale module (no movements any more). */
+  history?: LoyaltyOptionalModuleInput | null;
+  savings?: LoyaltyOptionalModuleInput | null;
   notify?: boolean;
+  /**
+   * Ask Google to notify the member, but only when this patch RAISES their points or moves their
+   * tier compared with what the object holds. The balance is read anyway before a patch, so a sync
+   * that changes nothing (a card refresh, a layout change, a void that lowers the balance) stays
+   * silent, and so does the first patch of a card that has nothing to compare against.
+   */
+  notifyOnRise?: boolean;
 };

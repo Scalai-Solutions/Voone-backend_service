@@ -11,6 +11,7 @@ import {
   createPasswordSetupLink,
   sendPasswordSetupEmail
 } from "../../modules/clinics/onboarding-credentials.service";
+import { assertNotSandbox } from "../../modules/sandbox/sandbox.guard";
 
 const createUserSchema = z.object({
   name: z.string().trim().min(1).max(120).optional().or(z.literal("")),
@@ -102,6 +103,9 @@ clinicUsersRouter.post(
   requireStaff,
   asyncHandler(async (req, res) => {
     if (!requireTeamManager(req, res)) return;
+
+    // A twin has no team, and a new user means a password-setup mail to a real address.
+    await assertNotSandbox(prisma, req.params.clinicId);
 
     const parsed = createUserSchema.safeParse(req.body);
 

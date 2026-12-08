@@ -40,7 +40,13 @@ const buildApp = () => {
   } as unknown as DashboardService;
 
   const app = express();
-  app.use("/api/v1", createDashboardRouter({ dashboard }));
+  app.use(
+    "/api/v1",
+    createDashboardRouter({
+      dashboard,
+      scope: { clinicById: async (id) => ({ id, isSandbox: false }) }
+    })
+  );
   app.use(errorHandler);
 
   return { app, calls };

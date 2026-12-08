@@ -1,3 +1,6 @@
+import type { FrequencyKey } from "./tier-algorithm";
+import type { SlotKind } from "./tier-algorithm-slots";
+
 /**
  * The onboarding engine's vocabulary.
  *
@@ -56,6 +59,11 @@ export interface CatalogItem {
   costPct?: number | null;
   /** The price is a guess, so the row is excluded from ticket estimation. */
   estimated?: boolean;
+  /**
+   * The centre's "Prize (Y/N)" answer: true for Y, false for N, absent when it never said. Once any
+   * row of a catalogue has an answer, only the rows marked Y can be a prize.
+   */
+  prize?: boolean;
   /** Where an existing classification came from. Set by classify. */
   src?: string;
 }
@@ -66,6 +74,11 @@ export interface ClassifiedItem extends CatalogItem {
   src: string;
   /** Nothing matched, so the centre must choose. Blocks approval. */
   review?: boolean;
+  /**
+   * Set by `classify` when the catalogue carries prize answers and this row is not marked Y. Such a
+   * row is never a prize: not a milestone reward, a tier gift, a perk's item, nor a hand pick.
+   */
+  prizeOff?: boolean;
 }
 
 /**
@@ -146,6 +159,12 @@ export interface Milestone {
   /** True in the first segment, where only `early` categories are normally allowed. */
   early?: boolean;
   perk?: Perk;
+  /**
+   * Only on a programme the tier algorithm built: what kind of step this is (a product gift, a
+   * treatment gift, a perk, a tier-up, or one still to be chosen). Edits read it to keep a step what
+   * the algorithm made it. Absent on every programme the old engine made.
+   */
+  slot?: SlotKind;
 }
 
 export interface LadderSegment {
@@ -176,6 +195,20 @@ export interface Ladder {
   last: Milestone;
 }
 
+/**
+ * What a programme built by the tier algorithm remembers about how it was built, so that redrafting
+ * it asks the same question and an edit knows which rules apply. Absent on every programme the old
+ * engine made.
+ */
+export interface AlgorithmMeta {
+  /** The generator's own version, as stamped in `engineVersion`. */
+  version: string;
+  /** The visit frequency the clinic's programme was built for (one of the algorithm's six). */
+  frequency: FrequencyKey;
+  /** How many visits in the first Bronce milestone sits: Voone staff choose 1 or 1.25 when onboarding. */
+  firstMilestoneVisits: 1 | 1.25;
+}
+
 export interface Estimates {
   segment: Segment;
   /** Estimated from the catalogue. */
@@ -202,9 +235,28 @@ export interface Estimates {
   }>;
 }
 
+/** A reward the admin chose that is not catalogue items: double points, a surprise, or free text. */
+export type SpecialRewardKind = "doble" | "sorpresa" | "libre";
+
+export interface SpecialReward {
+  kind: SpecialRewardKind;
+  /** The title a member sees, unless the centre wrote a `label`. For `libre`, the admin's text. */
+  name: string;
+  /** What it is, for the screens that describe it. Empty for `libre`. */
+  desc: string;
+  /** Only for `sorpresa`: what reception may give when it is redeemed. */
+  pool?: Candidate[];
+}
+
 export interface ChosenReward {
   m: Milestone;
+  /** For a `special` reward: no items, its value (0, or the free text's price) and its cost. */
   o: RewardOption;
+  /**
+   * Set when the admin turned this reward into double points, a surprise or a free text. It is then
+   * issued as that (see `programView`); absent, the reward is the catalogue items in `o`.
+   */
+  special?: SpecialReward;
   /** Up to two swaps the centre may make without breaking the ladder's ordering. */
   alts: RewardOption[];
   /**
@@ -225,6 +277,14 @@ export interface ReferralStep {
 
 export interface TierGift {
   birthday?: RewardOption;
+  /** Set only when the centre typed the gift: `birthday` then has no items and its price as value. */
+  birthdayName?: string;
+}
+
+/** A tier's multiplier and discount when the centre changed them; an absent field is the config's. */
+export interface TierRule {
+  mult?: number;
+  discount?: number;
 }
 
 /** Everything the engine produces. Persist it whole, with the catalogue and answers. */
@@ -241,8 +301,18 @@ export interface Program {
   est: Estimates;
   lad: Ladder;
   chosen: ChosenReward[];
-  /** `label`: as on ChosenReward. Cleared whenever the recurring reward is re-picked. */
-  rec: { every: number; o: RewardOption; label?: string };
+  /**
+   * The reward that repeats after Diamante. `label` and `special` as on ChosenReward; the label is
+   * cleared whenever the reward is re-picked. `picked`: the admin chose it on "Cambiar", so a swap
+   * of the last ladder reward never re-picks it.
+   */
+  rec: {
+    every: number;
+    o: RewardOption;
+    label?: string;
+    special?: SpecialReward;
+    picked?: true;
+  };
   gifts: Record<TierCode, TierGift>;
   /**
    * Benefits the centre wrote itself, per tier (founders' E2E item 27). Shown after the ones the
@@ -256,15 +326,23 @@ export interface Program {
    * client reads changes. Absent until the centre edits one; the engine never writes it.
    */
   benefitOverrides?: Partial<Record<TierCode, Record<string, BenefitOverride>>>;
+  /**
+   * The multiplier and discount the centre set for a tier, over `TIER_BENEFITS` (see
+   * `tierBenefitOf`). Unlike the two fields above these are REAL: visits apply them. Absent until
+   * the centre changes one, so every programme made before it runs exactly as generated.
+   */
+  tierRules?: Partial<Record<TierCode, TierRule>>;
   perks: { kinds: string[]; pool: Candidate[]; dias: ClassifiedItem[] };
   refLad: ReferralStep[];
-  /** Progress granted to a referred client when they join. */
+  /** Progress granted to a referred client when they join: `P.welcomeProgress`, whatever was stored. */
   welcome: number;
   /** How the programme bent to fit the catalogue. Informational, not errors. */
   adapt: string[];
   /** Real problems the centre must resolve before approving. Blocking. */
   review: string[];
   guarantees: Array<[string, boolean]>;
+  /** Set only on a programme the tier algorithm built. */
+  algorithm?: AlgorithmMeta;
   totalCost: number;
   perkCost: number;
   costPct: number;

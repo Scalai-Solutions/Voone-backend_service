@@ -1,11 +1,18 @@
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { z } from "zod";
 
 import {
   ClinicNotFoundError,
+  MemberNotFoundError,
   MembershipValidationError
 } from "../../common/errors/membership.errors";
 import { asyncHandler } from "../../common/middleware/async-handler";
+import {
+  assertClinicIdInScope,
+  assertMemberInCallerClinic,
+  scopeOptions,
+  type ScopeLookup
+} from "../../common/middleware/sandbox-scope";
 import { createRequireStaffKey } from "../../common/middleware/staff-key";
 import { config } from "../../config/env";
 import { memberUpdateSchema } from "../../modules/members/membership.schema";
@@ -14,8 +21,15 @@ import type { CardRef } from "../../wallet/engine/wallet-pass-provider.interface
 
 export interface MemberDirectoryRouterDeps {
   directory: MemberDirectoryService;
-  /** Resolves a public clinic slug to its id, or null when there is no such clinic. */
+  /** Resolves a clinic slug (or id) to its id for staff, or null when there is no such clinic. */
   clinicIdForSlug: (slug: string) => Promise<string | null>;
+  /**
+   * For the sandbox scope check of the routes that name the clinic by ?clinicId= or the member
+   * by id. The /clinics/:slug routes are checked by the scope middleware instead.
+   */
+  scope: ScopeLookup;
+  staffKey?: string;
+  failClosed?: boolean;
   revokeMemberCard: (ref: CardRef) => Promise<boolean>;
   /** Queues a wallet re-sync; best effort, so an edit never fails over the wallet queue. */
   syncMemberCard: (memberId: string) => void;
@@ -36,6 +50,8 @@ export interface MemberDirectoryRouterDeps {
 const listQuery = z.object({
   clinicId: z.string().min(1, "clinicId is required"),
   q: z.string().trim().min(1).max(100).optional(),
+  /** A tier label as the list shows it; see MemberDirectoryService.tiers. */
+  tier: z.string().trim().min(1).max(100).optional(),
   // Bounded so one request cannot ask for a whole database.
   limit: z.coerce.number().int().positive().max(200).default(50),
   offset: z.coerce.number().int().nonnegative().default(0)
@@ -56,6 +72,26 @@ const parse = <T>(schema: z.ZodType<T>, value: unknown): T => {
 };
 
 /**
+ * One page of members, with the number matching the same filter in X-Total-Count.
+ *
+ * A header rather than a wrapped body: the body stays the array every existing caller reads,
+ * and a screen that pages by number reads the total alongside it.
+ */
+const sendMemberPage = async (
+  res: Response,
+  directory: MemberDirectoryService,
+  options: { clinicId: string; query?: string; tier?: string; limit: number; offset: number }
+) => {
+  const [members, total] = await Promise.all([
+    directory.list(options),
+    directory.count({ clinicId: options.clinicId, query: options.query, tier: options.tier })
+  ]);
+
+  res.setHeader("X-Total-Count", String(total));
+  res.json(members);
+};
+
+/**
  * The reads the clinic dashboard already makes and the backend has never served.
  *
  * Until now every one of these 404s, and the frontend's withMockFallback quietly
@@ -64,15 +100,25 @@ const parse = <T>(schema: z.ZodType<T>, value: unknown): T => {
  */
 export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Router => {
   const router = Router();
-  const requireStaff = createRequireStaffKey(config.STAFF_API_KEY);
+  const scope = scopeOptions(deps, config.STAFF_API_KEY);
+  const requireStaff = createRequireStaffKey(scope.staffKey);
+  const clinicIdInScope = (req: Parameters<typeof assertClinicIdInScope>[0], clinicId: string) =>
+    assertClinicIdInScope(
+      req,
+      clinicId,
+      deps.scope,
+      scope,
+      () => new ClinicNotFoundError(clinicId)
+    );
 
   router.get(
     "/members",
     requireStaff,
     asyncHandler(async (req, res) => {
-      const { clinicId, q, limit, offset } = parse(listQuery, req.query);
+      const { clinicId, q, tier, limit, offset } = parse(listQuery, req.query);
 
-      res.json(await deps.directory.list({ clinicId, query: q, limit, offset }));
+      await clinicIdInScope(req, clinicId);
+      await sendMemberPage(res, deps.directory, { clinicId, query: q, tier, limit, offset });
     })
   );
 
@@ -84,7 +130,20 @@ export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Ro
     "/members/:memberId",
     requireStaff,
     asyncHandler(async (req, res) => {
-      res.json(await deps.directory.get(req.params.memberId));
+      const { memberId } = req.params;
+      const clinic = await deps.scope.clinicOfMember(memberId);
+
+      // An unknown member is the directory's own 404, as before.
+      if (clinic) {
+        assertMemberInCallerClinic(
+          req,
+          { id: memberId, clinic },
+          scope,
+          () => new MemberNotFoundError(memberId)
+        );
+      }
+
+      res.json(await deps.directory.get(memberId));
     })
   );
 
@@ -109,9 +168,25 @@ export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Ro
       // clinic with no members, and conflating them hides a misconfigured dashboard.
       if (!clinicId) throw new ClinicNotFoundError(req.params.slug);
 
-      const { q, limit, offset } = parse(listQuery.omit({ clinicId: true }), req.query);
+      const { q, tier, limit, offset } = parse(listQuery.omit({ clinicId: true }), req.query);
 
-      res.json(await deps.directory.list({ clinicId, query: q, limit, offset }));
+      await sendMemberPage(res, deps.directory, { clinicId, query: q, tier, limit, offset });
+    })
+  );
+
+  /**
+   * The tiers the clinic's members are shown under, with a count each, for the members
+   * screen's filter. Registered before /:memberId so "tiers" is not read as a member id.
+   */
+  router.get(
+    "/clinics/:slug/members/tiers",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const clinicId = await deps.clinicIdForSlug(req.params.slug);
+
+      if (!clinicId) throw new ClinicNotFoundError(req.params.slug);
+
+      res.json(await deps.directory.tiers(clinicId));
     })
   );
 
@@ -173,6 +248,7 @@ export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Ro
     asyncHandler(async (req, res) => {
       const { clinicId } = parse(clinicQuery, req.query);
 
+      await clinicIdInScope(req, clinicId);
       res.json(await deps.treatmentsFor(clinicId));
     })
   );

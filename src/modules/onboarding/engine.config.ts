@@ -4,7 +4,8 @@ import type {
   Objective,
   OccupancyLevel,
   Segment,
-  TierCode
+  TierCode,
+  TierRule
 } from "./engine.types";
 
 /**
@@ -15,12 +16,14 @@ import type {
  * programme stores CONFIG_VERSION, so a programme can always be regenerated exactly as it
  * was first produced — changing a value here must never silently alter a published one.
  *
- * Values are the reference engine's CFG, v1.2.0, unchanged. Do not "tidy" them: the
- * partners validated these against a spreadsheet, and the differential test compares this
- * port against the reference across the whole answer space.
+ * Values are the reference engine's CFG, v1.2.0, except the three marked in P (`visitsSilver`,
+ * `minGrowth`, `premiosFirstTramo`), tuned on 2026-11-09 so a member is not rewarded out of the
+ * first stretch within three visits. Do not "tidy" the rest: the partners validated these
+ * against a spreadsheet, and the differential test compares this port, run with the original
+ * three settings (reference-tuning.ts), against the reference across the whole answer space.
  */
 export const ENGINE_VERSION = "1.2.0";
-export const CONFIG_VERSION = "2026-10-07.1";
+export const CONFIG_VERSION = "2026-11-09.1";
 
 export interface CategoryConfig {
   name: string;
@@ -433,6 +436,16 @@ export const TIER_BENEFITS: Record<TierCode, TierBenefit> = {
 };
 
 /**
+ * A tier's benefits in a given programme: the config, with the multiplier and discount the centre
+ * set in `Program.tierRules` on top. Every live read goes through this; the engine's generation
+ * keeps reading the config, since it designs the ladder before any centre has changed anything.
+ */
+export const tierBenefitOf = (
+  key: TierCode,
+  rules?: Partial<Record<TierCode, TierRule>>
+): TierBenefit => ({ ...TIER_BENEFITS[key], ...rules?.[key] });
+
+/**
  * Scalar parameters. Named as in the reference so the two can be read side by side.
  *
  * Only the fields the programme design needs are here. The reference also carries figures
@@ -441,9 +454,34 @@ export const TIER_BENEFITS: Record<TierCode, TierBenefit> = {
  */
 export const P = {
   premiosPerTramo: 3,
+  /**
+   * Rewards in the first stretch, up to Plata. Two rather than three: with Plata about five
+   * visits away, three rewards and their perks landed one after another and the member was
+   * rewarded out of the first stretch before it had begun. The same budget buys two better
+   * ones, spaced about a visit apart. The later stretches keep `premiosPerTramo`.
+   */
+  premiosFirstTramo: 2,
+  /**
+   * What to do when the best Bronce reward leading would put a gift next to the same gift in the
+   * next stretch (with two rewards in Bronce there is only one order to try):
+   *  - "keep-order": keep the order that avoids the repeat, so the best reward may not lead (the
+   *    original programme);
+   *  - "swap-or-repeat": best reward first, and the repeat is removed by swapping the second
+   *    Bronce reward for one of its own alternatives; only if none fits does the repeat stand;
+   *  - "repeat": best reward first, and the repeat stands.
+   * Either way of keeping the best first is said in an adapt note.
+   */
+  bronceLead: "swap-or-repeat" as "keep-order" | "swap-or-repeat" | "repeat",
   /** A client should never go more than this many visits without something happening. */
   maxVisitsBetween: 1.5,
   discountMaxProducts: 3,
+  /**
+   * Progress, in euros, a referred client starts with. A flat 15 for every clinic (Sergio,
+   * 2026-11-18). It used to be half the first milestone, rounded to 5, which gave each clinic a
+   * different number. Read wherever the number is shown, credited or costed, so a programme stored
+   * under the old rule says and pays 15 too.
+   */
+  welcomeProgress: 15,
   refInv: 0.1,
   refRepeatEvery: 3,
   refSteps: [
@@ -467,8 +505,14 @@ export const P = {
   years: 5,
   maxYears: 6,
   minVisitsSilver: 2,
-  minGrowth: 1.5,
-  visitsSilver: 3,
+  /**
+   * How much dearer each level must be than the one before. Plata sits about five visits in,
+   * so the stretches after it grow gently (about ×1.17 for a typical centre) and Diamante
+   * still lands near five years; at ×1.5 a Plata that far out would push Diamante past the
+   * six-year ceiling.
+   */
+  minGrowth: 1.15,
+  visitsSilver: 5,
   /** After Diamante, one reward repeats every 0.75 × annual spend. */
   loopA: 0.75,
   beam: 400,

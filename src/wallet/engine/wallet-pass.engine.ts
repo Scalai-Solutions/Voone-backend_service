@@ -1,6 +1,7 @@
 import { WalletProviderType } from "@prisma/client";
 
 import { WalletPassDataError } from "../../common/errors/wallet.errors";
+import { config } from "../../config/env";
 import type {
   ClinicTemplateWithRelations,
   WalletClassSyncResult
@@ -30,14 +31,22 @@ import { WalletProviderRegistry } from "./wallet-provider.registry";
 export class WalletPassEngine {
   constructor(private readonly registry = new WalletProviderRegistry()) {}
 
+  /**
+   * `withholdGoogle` leaves Google out for a sandbox in `demo` publishing status (see
+   * `googleIsPreviewOnly`): the other providers still get their class.
+   */
   async createClassForTemplate(
-    template: ClinicTemplateWithRelations
+    template: ClinicTemplateWithRelations,
+    options: { withholdGoogle?: boolean } = {}
   ): Promise<WalletClassSyncResult[]> {
-    const program = programTemplateFor(template);
+    const program = programTemplateFor(template, config.FRONTEND_URL);
+    const providers = this.registry
+      .enabled()
+      .filter(
+        (provider) => !(options.withholdGoogle && provider.provider === WalletProviderType.GOOGLE)
+      );
 
-    const refs = await Promise.all(
-      this.registry.enabled().map((provider) => provider.provisionProgram(program))
-    );
+    const refs = await Promise.all(providers.map((provider) => provider.provisionProgram(program)));
 
     return refs.map((ref) => ({ provider: ref.provider, externalClassId: ref.externalId }));
   }

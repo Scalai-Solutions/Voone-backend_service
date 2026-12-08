@@ -4,6 +4,8 @@ import { config } from "../../../config/env";
 import { DEFAULT_WALLET_BENEFIT_CTA } from "../../../modules/templates/default-voone-template";
 import { availableRewardCount, availableRewardsText } from "../../engine/rewards-text";
 import { boostText } from "../../engine/boost-text";
+import { historyText } from "../../engine/history-text";
+import { savingsText } from "../../engine/savings-text";
 import { tierBenefitsText } from "../../engine/tier-benefits-text";
 import { BaseWalletProvider } from "../../engine/base-wallet-provider";
 import type { LoyaltyCard } from "../../engine/loyalty-card";
@@ -21,6 +23,7 @@ import type {
 } from "../../engine/wallet-pass-provider.interface";
 import type { WalletSyncRepository } from "../../engine/wallet-sync.repository";
 import {
+  CATALOGUE_LINK_ID,
   createOrUpdateClass,
   addClassMessage,
   removeClassMessage,
@@ -97,6 +100,8 @@ export class GoogleWalletProvider extends BaseWalletProvider {
           !input.tierBenefits &&
           !input.boost &&
           !input.referral &&
+          !input.history &&
+          !input.savings &&
           !input.nextReward) ||
         !(error instanceof GoogleWalletApiError) ||
         error.status !== 400
@@ -117,7 +122,9 @@ export class GoogleWalletProvider extends BaseWalletProvider {
         tierBenefits: undefined,
         boost: undefined,
         nextReward: undefined,
-        referral: undefined
+        referral: undefined,
+        history: undefined,
+        savings: undefined
       });
     }
 
@@ -136,6 +143,10 @@ export class GoogleWalletProvider extends BaseWalletProvider {
       loyaltyPointsBalance: card.points,
       tier: card.tier,
       state: "ACTIVE",
+      // The member's alert for earning points or moving up a tier, as Apple's points and tier fields
+      // give on the lock screen. Only when the balance or tier is higher than the object holds, so
+      // a refresh, a correction or a void stays silent. Google caps these at three a day per pass.
+      notifyOnRise: true,
       // Every sync, so a pass issued with the long code as its number picks up the short one.
       ...this.toMemberNumber(card)
     });
@@ -149,6 +160,8 @@ export class GoogleWalletProvider extends BaseWalletProvider {
     const boost = this.toBoost(card);
     const nextReward = this.toNextReward(card);
     const referral = this.toReferral(card);
+    const history = this.toHistory(card);
+    const savings = this.toSavings(card);
 
     try {
       await patchObject(ref.externalId, {
@@ -157,7 +170,11 @@ export class GoogleWalletProvider extends BaseWalletProvider {
         // Nothing pending removes a stale module, exactly as for the tier benefits.
         boost: boost ?? null,
         nextReward: nextReward ?? null,
-        referral: referral ?? null
+        referral: referral ?? null,
+        // No movements removes a stale module, exactly as for the boost.
+        history: history ?? null,
+        // Nothing saved yet removes a stale module, exactly as for the history.
+        savings: savings ?? null
       });
     } catch (error) {
       console.error("[wallet] Google card rewards and tier benefits were not updated", {
@@ -315,7 +332,36 @@ export class GoogleWalletProvider extends BaseWalletProvider {
           tag: `button_${index + 1}`,
           description: button.label,
           url: button.url
-        }))
+        })),
+        // These three have a fixed place in the details view (see detailsFieldPaths), so their tags
+        // are not free: the rewards catalogue beside the tier's benefits, call and write last.
+        ...(template.catalogueUrl
+          ? [
+              {
+                tag: CATALOGUE_LINK_ID,
+                description: "Ver catálogo de premios",
+                url: template.catalogueUrl
+              }
+            ]
+          : []),
+        ...(template.contact?.call
+          ? [
+              {
+                tag: "call",
+                description: template.contact.call.label,
+                url: template.contact.call.url
+              }
+            ]
+          : []),
+        ...(template.contact?.message
+          ? [
+              {
+                tag: "message",
+                description: template.contact.message.label,
+                url: template.contact.message.url
+              }
+            ]
+          : [])
       ],
       appLink: appointmentUrl
         ? {
@@ -347,6 +393,8 @@ export class GoogleWalletProvider extends BaseWalletProvider {
       boost: this.toBoost(card),
       nextReward: this.toNextReward(card),
       referral: this.toReferral(card),
+      history: this.toHistory(card),
+      savings: this.toSavings(card),
       state: "ACTIVE"
     };
   }
@@ -387,6 +435,20 @@ export class GoogleWalletProvider extends BaseWalletProvider {
           text: `${reward.title}\nTe faltan ${reward.remainingPoints.toLocaleString("es-ES")} puntos`
         }
       : { text: reward.description };
+  }
+
+  /** The same lines the Apple back field carries, so the two wallets never disagree. */
+  private toHistory(card: LoyaltyCard): LoyaltyOptionalModuleInput | undefined {
+    const text = historyText(card);
+
+    return text === undefined ? undefined : { text };
+  }
+
+  /** The same total the Apple front field carries, so the two wallets never disagree. */
+  private toSavings(card: LoyaltyCard): LoyaltyOptionalModuleInput | undefined {
+    const text = savingsText(card);
+
+    return text === undefined ? undefined : { text };
   }
 
   private toBoost(card: LoyaltyCard): LoyaltyOptionalModuleInput | undefined {

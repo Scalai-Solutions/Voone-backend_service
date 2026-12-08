@@ -38,6 +38,7 @@ const serviceAt = (iso: string) =>
   );
 
 const wipe = async (clinicId: string): Promise<void> => {
+  await db.memberSaving.deleteMany({ where: { clinicId } });
   await db.memberReward.deleteMany({ where: { clinicId } });
   await db.paidVisit.deleteMany({ where: { clinicId } });
   await db.pointsTransaction.deleteMany({ where: { clinicId } });
@@ -60,7 +61,13 @@ const makeMember = (clinicId: string, name: string, erased = false): Promise<Mem
   });
 };
 
-const visit = (clinicId: string, memberId: string, amountCents: number, at: string) => {
+const visit = (
+  clinicId: string,
+  memberId: string,
+  amountCents: number,
+  at: string,
+  paidCents = amountCents
+) => {
   seq += 1;
 
   return db.paidVisit.create({
@@ -69,6 +76,7 @@ const visit = (clinicId: string, memberId: string, amountCents: number, at: stri
       memberId,
       kind: VisitKind.PAYMENT,
       amountCents,
+      paidCents,
       idempotencyKey: `dash-visit-${seq}`,
       occurredAt: new Date(at)
     }
@@ -196,6 +204,34 @@ describe("clinicOverview: money", () => {
     expect(overview.revenueAllTimeCents).toBe(24000);
   });
 
+  it("leaves a voided visit out of the revenue, the top clients and the points credited", async () => {
+    const ana = await makeMember(programme.id, "Ana");
+    const bea = await makeMember(programme.id, "Bea");
+
+    await visit(programme.id, ana.id, 10000, "2026-10-05T10:00:00Z");
+    const mistake = await visit(programme.id, bea.id, 40000, "2026-10-06T10:00:00Z");
+
+    // What the void does to the books: the visit is marked, its progress taken back by a row.
+    await db.paidVisit.update({ where: { id: mistake.id }, data: { voidedAt: new Date() } });
+    await ledger(programme.id, bea.id, 400, PointsTransactionKind.EARN, "2026-10-06T10:00:01Z");
+    await ledger(
+      programme.id,
+      bea.id,
+      -400,
+      PointsTransactionKind.ADJUSTMENT,
+      "2026-10-06T10:05:00Z",
+      `void:${mistake.id}`
+    );
+
+    const overview = await serviceAt("2026-10-15T10:00:00Z").clinicOverview(programme.id);
+
+    expect(overview.revenueThisMonthCents).toBe(10000);
+    expect(overview.revenueAllTimeCents).toBe(10000);
+    expect(overview.moneySpentTotalCents).toBe(10000);
+    expect(overview.topClientsThisMonth.map((client) => client.name)).toEqual(["Ana"]);
+    expect(overview.pointsIssuedThisMonth).toBe(0);
+  });
+
   it("applies the winter offset to a January month", async () => {
     const ana = await makeMember(programme.id, "Ana");
 
@@ -234,6 +270,18 @@ describe("clinicOverview: money", () => {
     expect(overview.revenueThisMonthCents).toBe(1000);
     expect(overview.moneySpentTotalCents).toBe(1000);
   });
+
+  it("counts what was paid, so medicine (earns nothing) is included", async () => {
+    const ana = await makeMember(programme.id, "Ana");
+
+    await visit(programme.id, ana.id, 8000, "2026-10-10T10:00:00Z");
+    await visit(programme.id, ana.id, 0, "2026-10-11T10:00:00Z", 29000);
+
+    const overview = await serviceAt("2026-10-15T10:00:00Z").clinicOverview(programme.id);
+
+    expect(overview.revenueThisMonthCents).toBe(37000);
+    expect(overview.revenueAllTimeCents).toBe(8000);
+  });
 });
 
 describe("clinicOverview: top clients", () => {
@@ -262,6 +310,21 @@ describe("clinicOverview: top clients", () => {
       { memberId: members[0].id, name: "Ana", amountCents: 6500 },
       { memberId: members[2].id, name: "Carla", amountCents: 5000 },
       { memberId: members[4].id, name: "Elena", amountCents: 4000 }
+    ]);
+  });
+
+  it("ranks by what was paid, so a medicine-only client (earns nothing) still ranks", async () => {
+    const treatment = await makeMember(programme.id, "Ana");
+    const medicine = await makeMember(programme.id, "Pilar");
+
+    await visit(programme.id, treatment.id, 8000, "2026-10-10T10:00:00Z");
+    await visit(programme.id, medicine.id, 0, "2026-10-11T10:00:00Z", 29000);
+
+    const overview = await serviceAt("2026-10-15T10:00:00Z").clinicOverview(programme.id);
+
+    expect(overview.topClientsThisMonth).toEqual([
+      { memberId: medicine.id, name: "Pilar", amountCents: 29000 },
+      { memberId: treatment.id, name: "Ana", amountCents: 8000 }
     ]);
   });
 });

@@ -1,4 +1,9 @@
-import { CLINIC_TIME_ZONE, dayKeyIn, startOfYearIn } from "../../../common/utils/zoned-month";
+import {
+  CLINIC_TIME_ZONE,
+  dayKeyIn,
+  startOfMonthIn,
+  startOfNextMonthIn
+} from "../../../common/utils/zoned-month";
 import { CATEGORIES, P, TIERS } from "../engine.config";
 import { rha } from "../engine.math";
 import type { CategoryCode, TierCode } from "../engine.types";
@@ -284,8 +289,8 @@ export interface DiscountInput {
 /**
  * How many more products can be bought at the tier's cosmetics discount.
  *
- * Zero for a tier with no discount (Bronce), otherwise the yearly limit minus what has been
- * used. The window is the calendar year in Madrid — see RUNTIME_DECISIONS.discountWindow.
+ * Zero for a tier with no discount (Bronce), otherwise the monthly limit minus what has been
+ * used. The window is the calendar month in Madrid — see RUNTIME_DECISIONS.discountWindow.
  */
 export const discountAllowance = ({ tier, usedThisWindow }: DiscountInput): number => {
   if (!tier || tier.discount <= 0) return 0;
@@ -293,8 +298,11 @@ export const discountAllowance = ({ tier, usedThisWindow }: DiscountInput): numb
   return Math.max(0, P.discountMaxProducts - usedThisWindow);
 };
 
-/** Where the current discount window began. */
-export const discountWindowStart = (now: Date): Date => startOfYearIn(CLINIC_TIME_ZONE, now);
+/** Where the discount window that contains `now` began: midnight on the 1st, in Madrid. */
+export const discountWindowStart = (now: Date): Date => startOfMonthIn(CLINIC_TIME_ZONE, now);
+
+/** Where the next window begins, so a visit is only ever counted against its own month. */
+export const discountWindowEnd = (now: Date): Date => startOfNextMonthIn(CLINIC_TIME_ZONE, now);
 
 /* ------------------------------------------------------------------------ referral */
 
@@ -304,6 +312,8 @@ export interface ReferralReward {
   title: string;
   /** Which of the five steps defines the reward. After ten this is always the tenth. */
   step: number;
+  /** Retail value in euros, when the programme carries one. */
+  value?: number;
 }
 
 /**
@@ -315,13 +325,15 @@ export interface ReferralReward {
 export const referralRewardAt = (view: ProgramView, count: number): ReferralReward | null => {
   const exact = view.referral.find((r) => r.n === count);
 
-  if (exact) return { sourceKey: `ref:${count}`, title: exact.title, step: exact.n };
+  if (exact) {
+    return { sourceKey: `ref:${count}`, title: exact.title, step: exact.n, value: exact.value };
+  }
 
   const last = view.referral[view.referral.length - 1];
   const every = RUNTIME_DECISIONS.referralRepeatEvery;
 
   if (last && count > last.n && (count - last.n) % every === 0) {
-    return { sourceKey: `ref:${count}`, title: last.title, step: last.n };
+    return { sourceKey: `ref:${count}`, title: last.title, step: last.n, value: last.value };
   }
 
   return null;
@@ -351,25 +363,21 @@ export const sameIdentity = (a: Identity, b: Identity): boolean => {
 
 /* ---------------------------------------------------------------------- redemption */
 
-export type RedemptionRefusal =
-  "ya_canjeado" | "caducado" | "sin_visita_de_pago" | "visita_ajena" | "visita_de_otro_dia";
+export type RedemptionRefusal = "ya_canjeado" | "caducado" | "visita_ajena";
 
 export type RedemptionVerdict =
   { ok: true } | { ok: false; reason: RedemptionRefusal; message: string };
 
-const REFUSALS: Record<RedemptionRefusal, string> = {
+export const REDEMPTION_REFUSALS: Record<RedemptionRefusal, string> = {
   ya_canjeado: "Este premio ya se canjeó.",
   caducado: "Este premio ha caducado: se puede usar durante 60 días desde que se consigue.",
-  sin_visita_de_pago:
-    "Solo se puede canjear en una visita con un pago o con una sesión de un bono ya pagado.",
-  visita_ajena: "Esa visita no corresponde a este cliente.",
-  visita_de_otro_dia: "Esa visita no es de hoy. Registra el pago de esta visita para canjear."
+  visita_ajena: "Esa visita no corresponde a este cliente."
 };
 
 const refuse = (reason: RedemptionRefusal): RedemptionVerdict => ({
   ok: false,
   reason,
-  message: REFUSALS[reason]
+  message: REDEMPTION_REFUSALS[reason]
 });
 
 export interface RedemptionInput {
@@ -379,39 +387,37 @@ export interface RedemptionInput {
     redeemedAt: Date | null;
     expiresAt: Date;
   };
-  /** The visit the redemption is claimed against, or null when none was given or found. */
+  /** The visit the redemption is made in, when reception named one; null when none. */
   visit: { clinicId: string; memberId: string; occurredAt: Date } | null;
   now: Date;
 }
 
 /**
- * May this reward be redeemed against this visit, now?
+ * May this reward be redeemed now?
  *
- * The guide's rule is that a redemption needs "a visit that includes a payment or the
- * consumption of a prepaid session", enforced by the backend and not left as a staff
- * convention. So the question is answered from rows, not from a flag the caller asserts: a
- * redemption with no PaidVisit, a visit belonging to another member or centre, or one from
- * another day is refused.
+ * A reward can be redeemed at any time before it expires, with or without a paid visit: the
+ * centre decided reception must be able to hand a gift over whenever the client comes in. (The
+ * guide first asked for "a visit that includes a payment or the consumption of a prepaid
+ * session"; that requirement was dropped on purpose.) A visit, when reception names one, must
+ * still be this member's at this centre.
  *
- * Checked in an order that reports the most useful reason first — already used, then expired,
- * then the visit problems — because a receptionist told "no visit" about an expired reward
- * would go looking for the wrong fix.
+ * Checked in an order that reports the most useful reason first: already used, then expired,
+ * then the visit.
  */
 export const checkRedemption = ({ reward, visit, now }: RedemptionInput): RedemptionVerdict => {
   if (reward.redeemedAt) return refuse("ya_canjeado");
   if (now.getTime() >= reward.expiresAt.getTime()) return refuse("caducado");
-  if (!visit) return refuse("sin_visita_de_pago");
 
-  if (visit.clinicId !== reward.clinicId || visit.memberId !== reward.memberId) {
+  if (visit && (visit.clinicId !== reward.clinicId || visit.memberId !== reward.memberId)) {
     return refuse("visita_ajena");
-  }
-
-  if (dayKeyIn(CLINIC_TIME_ZONE, visit.occurredAt) !== dayKeyIn(CLINIC_TIME_ZONE, now)) {
-    return refuse("visita_de_otro_dia");
   }
 
   return { ok: true };
 };
+
+/** Whether two instants fall on the same day at the clinic (Madrid), not in UTC. */
+export const sameClinicDay = (a: Date, b: Date): boolean =>
+  dayKeyIn(CLINIC_TIME_ZONE, a) === dayKeyIn(CLINIC_TIME_ZONE, b);
 
 /** A surprise must be redeemed against something from its own pool. */
 export const isInSurprisePool = (

@@ -30,16 +30,14 @@ export interface DashboardOverview {
    */
   pointsIssuedThisMonth: number;
   /**
-   * Euros that earned progress this month, in cents (Europe/Madrid calendar month). It is the
-   * sum of PaidVisit.amountCents, which holds what EARNS progress rather than the till total:
-   * pharmacological medicine and medical acts earn nothing and are NOT included; retail
-   * cosmetics are; a bono session counts its price divided by its sessions. No split is
-   * invented for money that was never recorded.
+   * What clients paid through visits this month, in cents (Europe/Madrid calendar month): the
+   * sum of PaidVisit.paidCents, medicine and medical acts included even though they earn no
+   * progress; a bono session counts its price divided by its sessions.
    */
   revenueThisMonthCents: number;
   /** The old `pointsIssuedThisMonth` figure, honestly named: all time, same source, in cents. */
   revenueAllTimeCents: number;
-  /** Real euros recorded through visits, all time, in cents. Same source as revenueAllTimeCents. */
+  /** What clients actually paid through visits, all time, in cents: PaidVisit.paidCents, medicine included. */
   moneySpentTotalCents: number;
   /**
    * Rewards redeemed this month: programme rewards by MemberReward.redeemedAt (not counting a
@@ -48,7 +46,10 @@ export interface DashboardOverview {
    * cannot double count.
    */
   rewardsRedeemedThisMonth: number;
-  /** The five clients who paid the most this month, biggest first. Erased members are left out. */
+  /**
+   * The five clients who paid the most this month (PaidVisit.paidCents, medicine and medical acts
+   * included even though they earn no points), biggest first. Erased members are left out.
+   */
   topClientsThisMonth: TopClient[];
   walletAdds: number;
   recentActivity: Array<{ id: string; label: string; date: string }>;
@@ -151,6 +152,7 @@ export class DashboardService {
       walletAdds,
       recent,
       credited,
+      voidedCredits,
       redeemedProgramme,
       ledgerRedeemed,
       topSpenders,
@@ -160,14 +162,14 @@ export class DashboardService {
 
       () =>
         this.prisma.paidVisit.aggregate({
-          where: { clinicId },
-          _sum: { amountCents: true }
+          where: { clinicId, voidedAt: null },
+          _sum: { amountCents: true, paidCents: true }
         }),
 
       () =>
         this.prisma.paidVisit.aggregate({
-          where: { clinicId, occurredAt: inMonth },
-          _sum: { amountCents: true }
+          where: { clinicId, occurredAt: inMonth, voidedAt: null },
+          _sum: { paidCents: true }
         }),
 
       // Cards that reached the provider. PENDING is issued-but-unconfirmed and counting
@@ -204,6 +206,20 @@ export class DashboardService {
           _sum: { points: true }
         }),
 
+      // What voiding visits this month took back. The visit's own EARN row stays in the ledger (it is
+      // append-only), so the voided points are subtracted from the figure above rather than counted.
+      () =>
+        this.prisma.pointsTransaction.aggregate({
+          where: {
+            clinicId,
+            kind: PointsTransactionKind.ADJUSTMENT,
+            points: { lt: 0 },
+            createdAt: inMonth,
+            idempotencyKey: { startsWith: "void:" }
+          },
+          _sum: { points: true }
+        }),
+
       // A double-points perk gets a redeemedAt too, when the next visit uses it up. That is the
       // visit spending it, not a reward handed over at the desk, so it is not counted (the card
       // makes the same distinction: it is "not a gift"). Filtered here, with the same predicate
@@ -223,10 +239,11 @@ export class DashboardService {
       () =>
         this.prisma.paidVisit.groupBy({
           by: ["memberId"],
-          where: { clinicId, occurredAt: inMonth, member: { erasedAt: null } },
-          _sum: { amountCents: true },
-          having: { amountCents: { _sum: { gt: 0 } } },
-          orderBy: [{ _sum: { amountCents: "desc" } }, { memberId: "asc" }],
+          where: { clinicId, occurredAt: inMonth, voidedAt: null, member: { erasedAt: null } },
+          // paidCents, not amountCents: a client who only bought medicine earns nothing but still paid.
+          _sum: { paidCents: true },
+          having: { paidCents: { _sum: { gt: 0 } } },
+          orderBy: [{ _sum: { paidCents: "desc" } }, { memberId: "asc" }],
           take: TOP_CLIENTS
         }),
 
@@ -245,21 +262,24 @@ export class DashboardService {
     const programmeRedeemed = redeemedProgramme.filter(
       (row) => !isDoublePointsPerk(row.kind, row.detail)
     ).length;
-    const creditedProgress = credited._sum.points ?? 0;
+    const creditedProgress = Math.max(
+      0,
+      (credited._sum.points ?? 0) + (voidedCredits._sum.points ?? 0)
+    );
     const allTimeCents = revenueAllTime._sum.amountCents ?? 0;
 
     return {
       activeMembers,
       // The ledger holds euro progress at a programme centre; every screen shows it x10.
       pointsIssuedThisMonth: programme ? toPoints(creditedProgress) : creditedProgress,
-      revenueThisMonthCents: revenueMonth._sum.amountCents ?? 0,
+      revenueThisMonthCents: revenueMonth._sum.paidCents ?? 0,
       revenueAllTimeCents: allTimeCents,
-      moneySpentTotalCents: allTimeCents,
+      moneySpentTotalCents: revenueAllTime._sum.paidCents ?? 0,
       rewardsRedeemedThisMonth: programmeRedeemed + ledgerRedeemed,
       topClientsThisMonth: topSpenders.map((row) => ({
         memberId: row.memberId,
         name: names.get(row.memberId) ?? "",
-        amountCents: row._sum?.amountCents ?? 0
+        amountCents: row._sum?.paidCents ?? 0
       })),
       walletAdds,
       recentActivity: recent.map((row) => ({
@@ -274,8 +294,8 @@ export class DashboardService {
 
   async platformOverview(): Promise<PlatformOverview> {
     const [totalClinics, totalMembers, wallet] = await Promise.all([
-      this.prisma.clinic.count({ where: { isActive: true } }),
-      this.prisma.member.count({ where: { erasedAt: null } }),
+      this.prisma.clinic.count({ where: { isActive: true, isSandbox: false } }),
+      this.prisma.member.count({ where: { erasedAt: null, clinic: { isSandbox: false } } }),
       this.walletInfrastructure()
     ]);
 
@@ -287,7 +307,7 @@ export class DashboardService {
 
     const failures = await this.prisma.walletObject.groupBy({
       by: ["provider"],
-      where: { status: WalletSyncStatus.FAILED },
+      where: { status: WalletSyncStatus.FAILED, member: { clinic: { isSandbox: false } } },
       _count: { _all: true }
     });
 

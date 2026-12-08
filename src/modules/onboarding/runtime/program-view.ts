@@ -1,4 +1,4 @@
-import { MIN_TENURE, TIERS, TIER_BENEFITS, TIER_NAMES } from "../engine.config";
+import { MIN_TENURE, P, TIERS, TIER_NAMES, tierBenefitOf } from "../engine.config";
 import type { PerkKind, Program, TierCode } from "../engine.types";
 import { rewardTitle } from "../reward-title";
 
@@ -54,11 +54,33 @@ export interface MilestoneView {
   issue?: MilestoneIssue;
 }
 
+export interface RecurringPerk {
+  perk: "doble" | "sorpresa";
+  description: string;
+  pool?: Array<{ id: string; name: string }>;
+}
+
 export interface ProgramView {
   tiers: TierView[];
   milestones: MilestoneView[];
-  recurring: { every: number; startsAt: number; title: string };
-  referral: Array<{ n: number; title: string; items: Array<{ id: string; name: string }> }>;
+  /**
+   * `value`: the reward's retail value in euros, kept on what is issued so a saving can count it.
+   * `perk`: present only when the admin made it double points or a surprise; it is then issued as
+   * that perk, with this detail, exactly as a milestone's would be.
+   */
+  recurring: {
+    every: number;
+    startsAt: number;
+    title: string;
+    value?: number;
+    perk?: RecurringPerk;
+  };
+  referral: Array<{
+    n: number;
+    title: string;
+    items: Array<{ id: string; name: string }>;
+    value?: number;
+  }>;
   /** Progress a referred client starts with. */
   welcome: number;
 }
@@ -75,8 +97,8 @@ export const programView = (output: Program): ProgramView => {
     label: TIER_NAMES[key],
     floor: floors[i] ?? Number.POSITIVE_INFINITY,
     minTenureMonths: MIN_TENURE[key],
-    multiplier: TIER_BENEFITS[key].mult,
-    discount: TIER_BENEFITS[key].discount
+    multiplier: tierBenefitOf(key, output.tierRules).mult,
+    discount: tierBenefitOf(key, output.tierRules).discount
   }));
 
   const rewardAt = new Map(output.chosen.map((c) => [c.m.n, c]));
@@ -86,8 +108,25 @@ export const programView = (output: Program): ProgramView => {
 
     if (m.type === "premio") {
       const chosen = rewardAt.get(m.n);
+      const special = chosen?.special;
 
-      if (chosen) {
+      if (chosen && special && special.kind !== "libre") {
+        // Issued as the very perk the engine places on the ladder, so everything that already
+        // handles it holds: double points is spent by the next payment on its own and is never
+        // redeemed by hand; a surprise is redeemed by picking one gift from its pool.
+        base.issue = {
+          kind: "VENTAJA",
+          title: rewardTitle(chosen),
+          detail: {
+            perk: special.kind,
+            description: special.desc,
+            ...(special.kind === "sorpresa"
+              ? { pool: (special.pool ?? []).map((c) => ({ id: c.id, name: c.name })) }
+              : {})
+          }
+        };
+      } else if (chosen) {
+        // A catalogue reward, or a free text: a gift with no catalogue item, worth its price.
         base.issue = {
           kind: "PREMIO",
           title: rewardTitle(chosen),
@@ -115,16 +154,34 @@ export const programView = (output: Program): ProgramView => {
   });
 
   const diamond = tiers[tiers.length - 1].floor;
+  const recSpecial = output.rec.special;
+  const recPerk: RecurringPerk | null =
+    recSpecial && recSpecial.kind !== "libre"
+      ? {
+          perk: recSpecial.kind,
+          description: recSpecial.desc,
+          ...(recSpecial.kind === "sorpresa"
+            ? { pool: (recSpecial.pool ?? []).map((c) => ({ id: c.id, name: c.name })) }
+            : {})
+        }
+      : null;
 
   return {
     tiers,
     milestones,
-    recurring: { every: output.rec.every, startsAt: diamond, title: rewardTitle(output.rec) },
+    recurring: {
+      every: output.rec.every,
+      startsAt: diamond,
+      title: rewardTitle(output.rec),
+      value: output.rec.o.value,
+      ...(recPerk ? { perk: recPerk } : {})
+    },
     referral: output.refLad.map((r) => ({
       n: r.n,
       title: r.name,
-      items: r.o.items.map((i) => ({ id: i.id, name: i.name }))
+      items: r.o.items.map((i) => ({ id: i.id, name: i.name })),
+      value: r.o.value
     })),
-    welcome: output.welcome
+    welcome: P.welcomeProgress
   };
 };

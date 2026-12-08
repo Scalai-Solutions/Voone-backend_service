@@ -62,12 +62,12 @@ const main = async (): Promise<void> => {
   // deleting it, precisely so the ledger keeps its references — and a row without a code
   // would be the one row a clinic-scoped unique index cannot describe.
   const pending = await prisma.member.findMany({
-    where: { code: null },
+    where: { code: null, clinic: { isSandbox: false } },
     select: { id: true, clinicId: true, name: true },
     orderBy: { createdAt: "asc" }
   });
 
-  const total = await prisma.member.count();
+  const total = await prisma.member.count({ where: { clinic: { isSandbox: false } } });
 
   if (pending.length === 0) {
     console.log(`  ${total} member(s), all of them already have a code. Nothing to do.`);

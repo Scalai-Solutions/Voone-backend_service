@@ -1,6 +1,8 @@
+import type { BillingGuard } from "../../billing/billing.guard";
 import {
   MemberBonoStatus,
   MemberRewardKind,
+  MemberSavingKind,
   PointsTransactionKind,
   VisitKind,
   VisitSource,
@@ -19,16 +21,20 @@ import { toPoints } from "./points-unit";
 import type { PointsService } from "../../points/points.service";
 import { toCents } from "../catalog.repository";
 import type { CategoryCode } from "../engine.types";
-import { CATEGORIES } from "../engine.config";
+import { CATEGORIES, P } from "../engine.config";
 import { OnboardingError } from "../onboarding.service";
 import { activeProgramView } from "./program-tier.port";
 import type { ProgramView } from "./program-view";
+import { discountSaving, recordSaving } from "./savings";
+import { BONO_REASON_PREFIX, PAYMENT_REASON_PREFIX, VOID_REASON } from "./visit-reason";
 import {
   bonoSessionCents,
   discountAllowance,
+  discountWindowEnd,
   discountWindowStart,
   earnsProgress,
   earningCents,
+  isDoublePointsPerk,
   includesTreatment,
   milestonesCrossed,
   purchaseProgress,
@@ -66,6 +72,12 @@ export interface VisitLine {
   name?: string;
   category?: CategoryCode;
   amountEuro: number;
+  /**
+   * A cosmetics line bought at the tier discount: its list price in euros, before the discount.
+   * Marks the line as a discounted product and is what the member's savings are worked out from.
+   * It never changes what the visit earns.
+   */
+  discountedListPriceEuro?: number;
 }
 
 export interface RecordVisitInput {
@@ -90,7 +102,7 @@ export interface RecordVisitInput {
   bonusPoints?: number;
   /**
    * Set by reception when `bonusPoints` is the x2/x3/x5/x10 slider's flat extra rather than a
-   * typed gift. While a x2 applies (a waiting perk or a referred client's first payment) the
+   * typed gift. While a x2 applies (a waiting double-points perk) the
    * visit is already x2 in total, so that extra is ignored: the visit is NOT refused.
    */
   boostMultiplier?: number;
@@ -163,15 +175,42 @@ export type VisitRecordedHook = (visit: { memberId: string; clinicId: string }) 
 export const paymentReason = (lines: VisitLine[] | undefined): string => {
   const names = [...new Set((lines ?? []).map((l) => l.name?.trim()).filter(Boolean))];
 
-  return names.length ? `Visita de pago: ${names.join(", ")}`.slice(0, 200) : "Visita de pago";
+  return names.length
+    ? `${PAYMENT_REASON_PREFIX}${names.join(", ")}`.slice(0, 200)
+    : "Visita de pago";
 };
+
+/** How long after recording a visit it can still be voided. Counted from when it was recorded. */
+export const VOID_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export interface VoidVisitInput {
+  clinicId: string;
+  visitId: string;
+  /** Why it is being voided, kept on the row. */
+  reason?: string;
+  /** The staff user taking it back. */
+  voidedBy?: string;
+}
+
+export interface VoidVisitOutcome {
+  visitId: string;
+  /** True when this call found the visit already voided. Not an error: same result. */
+  duplicate: boolean;
+  /** The member's spendable balance now, in points, as the card shows it. */
+  pointsTotal: number;
+}
+
+/** The sourceKey shape of a reward issued by crossing a ladder step or a recurring interval. */
+const VISIT_REWARD_KEY = /^v\d+:(m|rec):\d+$/;
 
 export class VisitService {
   constructor(
     private readonly prisma: PrismaClient,
     private readonly points: PointsService,
     private readonly now: () => Date = () => new Date(),
-    private readonly onVisitRecorded?: VisitRecordedHook
+    private readonly onVisitRecorded?: VisitRecordedHook,
+    /** Billing's say on whether the clinic may record new visits. Absent when billing is off. */
+    private readonly billingGuard?: BillingGuard
   ) {}
 
   async record(input: RecordVisitInput): Promise<VisitOutcome> {
@@ -203,11 +242,26 @@ export class VisitService {
       throw new OnboardingError("Esa clave de operación ya se usó para otra persona.", 409);
     }
 
+    // Only a NEW visit needs the clinic's payment to be in order. The retry of one already recorded
+    // is answered whatever the billing state: refusing it would leave reception unsure whether a
+    // real payment was counted.
+    if (!existing) await this.billingGuard?.assertCanOperate(input.clinicId);
+
     const opened = existing
       ? { visit: existing, created: false as const }
       : await this.open(input, active.view);
 
     const visit = opened.visit;
+
+    // A voided visit stays in the table for its key. Answering a retry with it would hand back a
+    // success for a visit that no longer counts, so reception is told to record a new one.
+    if (visit.voidedAt) {
+      throw new OnboardingError(
+        "Esa visita se anuló. Registra una visita nueva para que cuente.",
+        409
+      );
+    }
+
     // A first call answers from the decision it just took in open(), which is also what was
     // credited. Only a replay reads it back from the rows (see doubleOfVisit).
     const doubleReason: DoubleReason | null =
@@ -261,8 +315,9 @@ export class VisitService {
     const issued = await this.issue(visit, active.id, active.version, active.view, before, after);
 
     // The credit above enqueued a card sync BEFORE these rewards existed, so that sync can build a
-    // card without them. Ask again now that they are written.
-    if (issued.length > 0) await this.requestCardSync(input.memberId);
+    // card without them. Ask again now that they are written. A visit that earned nothing had no
+    // credit to enqueue one, yet its +0 line belongs in the card's history.
+    if (issued.length > 0 || progress <= 0) await this.requestCardSync(input.memberId);
 
     if (visit.kind === VisitKind.PAYMENT && visit.hasTreatment) {
       await this.countReferral(visit, active.id, active.view);
@@ -287,9 +342,13 @@ export class VisitService {
       );
     }
 
-    const window = discountWindowStart(this.now());
+    const now = this.now();
     const used = await this.prisma.paidVisit.aggregate({
-      where: { memberId: input.memberId, occurredAt: { gte: window } },
+      where: {
+        memberId: input.memberId,
+        voidedAt: null,
+        occurredAt: { gte: discountWindowStart(now), lt: discountWindowEnd(now) }
+      },
       _sum: { discountedProducts: true }
     });
     const tierView = active.view.tiers.find((t) => t.key === tierKeyOf(tier)) ?? null;
@@ -317,6 +376,228 @@ export class VisitService {
       bono,
       bonusPoints: toPoints(visit.bonusProgress ?? 0)
     };
+  }
+
+  /**
+   * Takes back a visit recorded by mistake.
+   *
+   * The row is kept and marked; what it gave is taken back with new rows rather than by editing or
+   * deleting anything: a negative ledger row for its progress, a negative saving for its discount,
+   * the bono session handed back, and the rewards its progress issued closed. It is refused when
+   * undoing it would be wrong rather than merely untidy: too late, not the client's latest visit
+   * (the next one's thresholds were worked out from this one), something redeemed against it or
+   * issued by it already used, a referral it made count, or points already spent.
+   *
+   * Retry-safe like `record`: the marking and the books commit together, then the ledger row is
+   * written under its own key, so a crash between the two is finished by repeating the call.
+   */
+  async voidVisit(input: VoidVisitInput): Promise<VoidVisitOutcome> {
+    const found = await this.prisma.paidVisit.findFirst({
+      where: { id: input.visitId, clinicId: input.clinicId }
+    });
+
+    if (!found) throw new OnboardingError("No existe esa visita en este centro.", 404);
+
+    const now = this.now();
+    let duplicate = true;
+
+    if (!found.voidedAt) {
+      duplicate = !(await this.markVoided(found.id, found.memberId, input, now));
+    }
+
+    // Second half, idempotent on its own key: a retry after a crash simply finishes it.
+    const visit = await this.prisma.paidVisit.findUniqueOrThrow({ where: { id: found.id } });
+
+    if ((visit.progressAwarded ?? 0) > 0) {
+      await this.prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`visit-credit:${visit.memberId}`}))`;
+
+          return this.points.clawBack({
+            memberId: visit.memberId,
+            clinicId: visit.clinicId,
+            points: visit.progressAwarded as number,
+            reason: VOID_REASON,
+            sourceRef: visit.id,
+            silent: true,
+            idempotencyKey: `void:${visit.id}`,
+            createdBy: input.voidedBy
+          });
+        },
+        { timeout: 15_000, maxWait: 15_000 }
+      );
+    }
+
+    await this.requestCardSync(visit.memberId);
+
+    const balance = await this.prisma.member.findUnique({
+      where: { id: visit.memberId },
+      select: { pointsBalance: true }
+    });
+
+    return {
+      visitId: visit.id,
+      duplicate,
+      pointsTotal: toPoints(balance?.pointsBalance ?? 0)
+    };
+  }
+
+  /**
+   * The checks and the books of a void, in one commit behind the member's lock. False when the
+   * visit turned out to be voided already by a call that raced past the first look.
+   */
+  private async markVoided(
+    visitId: string,
+    memberId: string,
+    input: VoidVisitInput,
+    now: Date
+  ): Promise<boolean> {
+    // The balance is read before the lock: the ledger port reads outside a transaction, and what
+    // matters is only that it has not been spent below what this visit gave.
+    const spendable = (await this.points.balanceFor(memberId)).spendable;
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Member" WHERE id = ${memberId} FOR UPDATE`;
+
+        const visit = await tx.paidVisit.findUniqueOrThrow({ where: { id: visitId } });
+
+        if (visit.voidedAt) return false;
+
+        if (now.getTime() - visit.createdAt.getTime() > VOID_WINDOW_MS) {
+          throw new OnboardingError(
+            "Solo se puede anular una visita durante las 24 horas siguientes a registrarla.",
+            409
+          );
+        }
+
+        const later = await tx.paidVisit.findFirst({
+          where: {
+            memberId,
+            voidedAt: null,
+            id: { not: visit.id },
+            OR: [
+              { createdAt: { gt: visit.createdAt } },
+              { createdAt: visit.createdAt, id: { gt: visit.id } }
+            ]
+          },
+          select: { id: true }
+        });
+
+        if (later) {
+          throw new OnboardingError(
+            "Solo se puede anular la última visita del cliente. Anula primero las posteriores.",
+            409
+          );
+        }
+
+        // What was redeemed against this visit. A double-points perk is not a redemption: the visit
+        // used it up by itself, so voiding hands it back. Anything else was given to the client.
+        const usedHere = await tx.memberReward.findMany({ where: { redeemedVisitId: visit.id } });
+        const perksSpent = usedHere.filter((reward) =>
+          isDoublePointsPerk(reward.kind, reward.detail)
+        );
+
+        if (usedHere.length > perksSpent.length) {
+          throw new OnboardingError(
+            "En esta visita se canjeó una recompensa o ventaja, así que no se puede anular.",
+            409
+          );
+        }
+
+        // What this visit's progress issued: the rewards written at the visit's own moment under a
+        // ladder or recurring key. Read from the rows, not recomputed, so a programme replaced since
+        // cannot change which ones they are.
+        const issued = (
+          await tx.memberReward.findMany({
+            where: { memberId, issuedAt: visit.occurredAt, sourceKey: { startsWith: "v" } }
+          })
+        ).filter((reward) => VISIT_REWARD_KEY.test(reward.sourceKey));
+
+        if (issued.some((reward) => reward.redeemedAt !== null)) {
+          throw new OnboardingError(
+            "Esta visita dio una recompensa que ya se canjeó, así que no se puede anular.",
+            409
+          );
+        }
+
+        if (visit.kind === VisitKind.PAYMENT && visit.hasTreatment) {
+          const referral = await tx.referral.findUnique({ where: { referredId: memberId } });
+
+          if (referral?.countedAt && referral.countedAt.getTime() === visit.occurredAt.getTime()) {
+            throw new OnboardingError(
+              "Esta visita hizo que la recomendación de otra persona contara, así que no se puede anular.",
+              409
+            );
+          }
+        }
+
+        const given = visit.progressAwarded ?? 0;
+
+        if (given > 0 && spendable - given < 0) {
+          throw new OnboardingError(
+            "El cliente ya ha gastado los puntos de esta visita, así que no se puede anular.",
+            409
+          );
+        }
+
+        // The saving the discount gave, taken back with its own row.
+        const saving = await tx.memberSaving.findUnique({
+          where: { memberId_sourceKey: { memberId, sourceKey: `visit:${visit.id}` } }
+        });
+
+        if (saving && saving.cents > 0) {
+          await recordSaving(tx, {
+            clinicId: visit.clinicId,
+            memberId,
+            kind: MemberSavingKind.ADJUSTMENT,
+            cents: -saving.cents,
+            sourceKey: `void:visit:${visit.id}`,
+            reason: VOID_REASON,
+            createdBy: input.voidedBy
+          });
+        }
+
+        // The session goes back to the bono, and the number is freed: it is unique per bono, so the
+        // next session recorded would otherwise collide with this voided one.
+        if (visit.memberBonoId && visit.bonoSessionNumber !== null) {
+          await tx.memberBono.update({
+            where: { id: visit.memberBonoId },
+            data: { sessionsUsed: visit.bonoSessionNumber - 1, status: MemberBonoStatus.ACTIVE }
+          });
+        }
+
+        // The perk this visit used up is waiting again, for the corrected visit.
+        for (const perk of perksSpent) {
+          await tx.memberReward.update({
+            where: { id: perk.id },
+            data: { redeemedAt: null, redeemedVisitId: null, redeemedBy: null }
+          });
+        }
+
+        // Closed, not deleted, and their keys freed: a reward the member earns again by crossing the
+        // same step later must be issued again, which the old key would swallow.
+        for (const reward of issued) {
+          await tx.memberReward.update({
+            where: { id: reward.id },
+            data: { sourceKey: `voided:${visit.id}:${reward.sourceKey}`, expiresAt: now }
+          });
+        }
+
+        await tx.paidVisit.update({
+          where: { id: visit.id },
+          data: {
+            voidedAt: now,
+            voidedBy: input.voidedBy ?? null,
+            voidReason: input.reason ?? null,
+            bonoSessionNumber: null
+          }
+        });
+
+        return true;
+      },
+      { timeout: 30_000, maxWait: 15_000 }
+    );
   }
 
   /** Never throws: a wallet outage must not fail a visit that is already recorded. */
@@ -359,7 +640,31 @@ export class VisitService {
    */
   private async open(input: RecordVisitInput, view: ProgramView) {
     const occurredAt = input.occurredAt ?? this.now();
-    const discounted = input.discountedProducts ?? 0;
+    const marked = (input.lines ?? []).filter((l) => l.discountedListPriceEuro !== undefined);
+
+    // One count feeds both the yearly allowance and the savings. If the typed count and the marked
+    // lines disagreed, picking either would let a caller use up the allowance without it showing,
+    // or save more than they used.
+    if (
+      input.discountedProducts !== undefined &&
+      marked.length > 0 &&
+      input.discountedProducts !== marked.length
+    ) {
+      throw new OnboardingError(
+        "El número de productos con descuento no coincide con las líneas marcadas.",
+        400
+      );
+    }
+
+    if (marked.some((l) => l.category !== undefined && l.category !== "COS")) {
+      throw new OnboardingError(
+        "El descuento de nivel solo se aplica a productos de cosmética.",
+        400
+      );
+    }
+
+    const discounted = input.discountedProducts ?? marked.length;
+    const listCents = marked.reduce((sum, l) => sum + toCents(l.discountedListPriceEuro ?? 0), 0);
 
     if (
       input.bonusPoints !== undefined &&
@@ -398,13 +703,17 @@ export class VisitService {
 
         // Behind the same lock, so two sessions recorded at once cannot take the same number.
         const bono = input.kind === "BONO_SESSION" ? await this.resolveBono(tx, input) : null;
-        const { cents, hasTreatment } = this.price(input, bono);
+        const { cents, paidCents, hasTreatment } = this.price(input, bono);
 
         if (discounted > 0) {
           const used = await tx.paidVisit.aggregate({
             where: {
               memberId: input.memberId,
-              occurredAt: { gte: discountWindowStart(occurredAt) }
+              voidedAt: null,
+              occurredAt: {
+                gte: discountWindowStart(occurredAt),
+                lt: discountWindowEnd(occurredAt)
+              }
             },
             _sum: { discountedProducts: true }
           });
@@ -416,8 +725,8 @@ export class VisitService {
           if (discounted > allowed) {
             throw new OnboardingError(
               allowed === 0
-                ? "Su nivel no tiene descuento en cosmética, o ya usó los 3 productos de este año."
-                : `Solo puede comprar ${allowed} ${allowed === 1 ? "producto" : "productos"} más con descuento este año.`,
+                ? `Su nivel no tiene descuento en cosmética, o ya usó los ${P.discountMaxProducts} productos de este mes.`
+                : `Solo puede comprar ${allowed} ${allowed === 1 ? "producto" : "productos"} más con descuento este mes.`,
               409
             );
           }
@@ -428,19 +737,17 @@ export class VisitService {
         // visit's number is exactly what the ledger is about to say.
         const ledger = await this.points.balanceFor(input.memberId);
         const last = await tx.paidVisit.findFirst({
-          where: { memberId: input.memberId, lifetimeAfter: { not: null } },
+          where: { memberId: input.memberId, lifetimeAfter: { not: null }, voidedAt: null },
           orderBy: { createdAt: "desc" },
           select: { lifetimeAfter: true }
         });
         const before = Math.max(ledger.lifetime, last?.lifetimeAfter ?? 0);
 
         // The visit is doubled by a waiting double-points perk (the next payment in which money
-        // changes hands, RUNTIME_DECISIONS.doublePointsAppliesTo) or by a referred client's first
-        // payment; see double-points.ts, which the reception lookup shares. x2 in total, never x4.
-        // A package session in between does not use either up, and neither does a payment that
-        // earns no progress (a medicine-only basket): there is nothing to double, so nothing is
-        // spent. When both are present the REFERRAL doubles the visit and the perk is KEPT for
-        // the next one.
+        // changes hands, RUNTIME_DECISIONS.doublePointsAppliesTo); see double-points.ts, which the
+        // reception lookup shares. x2 in total, never x4. A package session in between does not use
+        // it up, and neither does a payment that earns no progress (a medicine-only basket): there
+        // is nothing to double, so nothing is spent. A referred client's first visit is not doubled.
         const double =
           input.kind === "PAYMENT" && earnsProgress(cents)
             ? await pendingDouble(tx, input.memberId, occurredAt)
@@ -463,12 +770,15 @@ export class VisitService {
             source: VisitSource.STAFF_ENTRY,
             // What EARNS progress, not what was paid: the table holds the number the maths used.
             amountCents: cents,
+            paidCents,
             hasTreatment,
             discountedProducts: discounted,
+            discountedListCents: listCents > 0 ? listCents : null,
             idempotencyKey: input.idempotencyKey,
             memberBonoId: bono?.id ?? null,
             bonoSessionNumber: bono?.session ?? null,
             bonusProgress: bonusEuros > 0 ? bonusEuros : null,
+            reason: input.kind === "PAYMENT" ? paymentReason(input.lines) : null,
             progressAwarded: progress,
             lifetimeBefore: before,
             lifetimeAfter: before + progress,
@@ -476,6 +786,23 @@ export class VisitService {
             createdBy: input.createdBy
           }
         });
+
+        // What the tier's discount saved, from the tier held NOW, under the same lock as the visit.
+        // The rate is kept on the row: the tier a member holds changes, what they saved then does not.
+        const rate = tier?.discount ?? 0;
+        const saved = discounted > 0 ? discountSaving(listCents, rate) : 0;
+
+        if (saved > 0) {
+          await recordSaving(tx, {
+            clinicId: input.clinicId,
+            memberId: input.memberId,
+            kind: MemberSavingKind.DISCOUNT,
+            cents: saved,
+            sourceKey: `visit:${visit.id}`,
+            discountRate: rate,
+            createdBy: input.createdBy
+          });
+        }
 
         // Consume the session in the same commit as the visit that used it: a crash between
         // the two cannot leave a session both recorded and still available.
@@ -602,7 +929,7 @@ export class VisitService {
         )?.name
       : packageName?.trim();
 
-    return name ? `Sesión de bono: ${name}`.slice(0, 200) : "Sesión de bono";
+    return name ? `${BONO_REASON_PREFIX}${name}`.slice(0, 200) : "Sesión de bono";
   }
 
   private sessionOf(bono: {
@@ -627,14 +954,14 @@ export class VisitService {
     };
   }
 
-  /** What the visit earns, and whether it counts as treatment — or a clear refusal. */
+  /** What the visit earns and what was paid, and whether it counts as treatment — or a clear refusal. */
   private price(
     input: RecordVisitInput,
     bono: ResolvedBono | null
-  ): { cents: number; hasTreatment: boolean } {
+  ): { cents: number; paidCents: number; hasTreatment: boolean } {
     if (input.kind === "BONO_SESSION") {
       // A tracked bono's session is worth exactly what the plan says per session.
-      if (bono) return { cents: bono.cents, hasTreatment: true };
+      if (bono) return { cents: bono.cents, paidCents: bono.cents, hasTreatment: true };
 
       const pack = input.package;
 
@@ -644,7 +971,7 @@ export class VisitService {
 
       const cents = bonoSessionCents(toCents(pack.priceEuro), pack.sessions);
 
-      return { cents, hasTreatment: true };
+      return { cents, paidCents: cents, hasTreatment: true };
     }
 
     const lines = input.lines ?? [];
@@ -667,7 +994,11 @@ export class VisitService {
       }
     }
 
-    return { cents: earningCents(asLines), hasTreatment: includesTreatment(asLines) };
+    return {
+      cents: earningCents(asLines),
+      paidCents: totalCents,
+      hasTreatment: includesTreatment(asLines)
+    };
   }
 
   /**
@@ -707,10 +1038,21 @@ export class VisitService {
       })),
       ...recurringCrossed(view, before, after).map((k) => ({
         ...base,
-        kind: MemberRewardKind.RECURRENTE,
         sourceKey: `v${version}:rec:${k}`,
         title: view.recurring.title,
-        detail: { every: view.recurring.every } as Prisma.InputJsonValue
+        // Double points or a surprise is issued as its perk, so it is spent or redeemed as one.
+        ...(view.recurring.perk
+          ? {
+              kind: MemberRewardKind.VENTAJA,
+              detail: view.recurring.perk as unknown as Prisma.InputJsonValue
+            }
+          : {
+              kind: MemberRewardKind.RECURRENTE,
+              detail: {
+                every: view.recurring.every,
+                ...(view.recurring.value ? { value: view.recurring.value } : {})
+              } as Prisma.InputJsonValue
+            })
       }))
     ];
 
@@ -745,7 +1087,12 @@ export class VisitService {
     if (!referral) return;
 
     const first = await this.prisma.paidVisit.findFirst({
-      where: { memberId: visit.memberId, kind: VisitKind.PAYMENT, hasTreatment: true },
+      where: {
+        memberId: visit.memberId,
+        kind: VisitKind.PAYMENT,
+        hasTreatment: true,
+        voidedAt: null
+      },
       orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
       select: { id: true }
     });
@@ -787,7 +1134,11 @@ export class VisitService {
           kind: MemberRewardKind.REFERIDO,
           sourceKey: reward.sourceKey,
           title: reward.title,
-          detail: { referral: rank, step: reward.step } as Prisma.InputJsonValue,
+          detail: {
+            referral: rank,
+            step: reward.step,
+            ...(reward.value ? { value: reward.value } : {})
+          } as Prisma.InputJsonValue,
           issuedAt: counted.countedAt,
           expiresAt: rewardExpiry(counted.countedAt)
         }

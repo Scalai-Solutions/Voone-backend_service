@@ -1,6 +1,13 @@
 import type { PrismaClient } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 
+// Settings of the original programme: this suite is not about the tuned ladder (tuning.test.ts is).
+vi.mock("../../src/modules/onboarding/engine.config", async (importOriginal) => {
+  const { referenceTuningMock } = await import("../onboarding/reference-tuning");
+
+  return referenceTuningMock(importOriginal as never);
+});
+
 import { MemberNotFoundError } from "../../src/common/errors/membership.errors";
 import { WalletConfigurationError } from "../../src/common/errors/wallet.errors";
 import { run } from "../../src/modules/onboarding/engine";
@@ -526,6 +533,21 @@ describe("PrismaLoyaltyCardAssembler: redeemable rewards", () => {
     );
   });
 
+  it("leaves a voided visit out of the history's visits that earned nothing", async () => {
+    const findUnique = vi.fn(async () => programmeMember([]));
+    const prisma = { member: { findUnique }, ...NO_REFERRAL } as unknown as PrismaClient;
+
+    await new PrismaLoyaltyCardAssembler(prisma, SECRET, () => NOW).assemble(member.id);
+
+    expect(findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          paidVisits: expect.objectContaining({ where: { progressAwarded: 0, voidedAt: null } })
+        })
+      })
+    );
+  });
+
   it("breaks an expiry tie by issue time and then id, so two builds are byte-equal", async () => {
     const same = "2026-12-01T10:00:00Z";
     const rows = [
@@ -847,7 +869,7 @@ describe("PrismaLoyaltyCardAssembler: the pending boost (x2)", () => {
   const build = (value: unknown) =>
     new PrismaLoyaltyCardAssembler(prismaFor(value), SECRET, () => NOW).assemble(member.id);
 
-  it("costs a clinic with no programme no extra query, and asks the paid visit only of a referred member", async () => {
+  it("costs a clinic with no programme no extra query, and never looks at a member's referral", async () => {
     const findUnique = vi.fn(async () => ({ ...member }));
 
     await new PrismaLoyaltyCardAssembler(
@@ -857,16 +879,21 @@ describe("PrismaLoyaltyCardAssembler: the pending boost (x2)", () => {
     ).assemble(member.id);
 
     expect(findUnique).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(findUnique.mock.calls[0])).not.toMatch(/referredBy|paidVisits/);
+    const query = (findUnique.mock.calls[0] as unknown[])[0] as {
+      include: Record<string, unknown>;
+    };
 
-    await build(programmeMember());
-
-    expect(lookups.referral).toHaveBeenCalledTimes(1);
-    expect(lookups.paidVisit).not.toHaveBeenCalled();
+    expect(JSON.stringify(query)).not.toMatch(/referredBy/);
+    // The only visits read are the history's zero-point ones, never a first-visit check.
+    expect(query.include.paidVisits).toEqual(
+      expect.objectContaining({ where: { progressAwarded: 0, voidedAt: null } })
+    );
 
     await build(programmeMember({ referredBy: { id: "r1" } }));
 
-    expect(lookups.paidVisit).toHaveBeenCalledTimes(1);
+    // A referred client's first visit is not doubled, so the card has nothing to ask about it.
+    expect(lookups.referral).not.toHaveBeenCalled();
+    expect(lookups.paidVisit).not.toHaveBeenCalled();
   });
 
   it("shows a waiting x2 perk with the date it lapses", async () => {
@@ -877,27 +904,18 @@ describe("PrismaLoyaltyCardAssembler: the pending boost (x2)", () => {
     expect(card.rewards?.available).toEqual([]);
   });
 
-  it("shows a referred member with no payment yet, with no end date", async () => {
+  it("announces nothing for a referred member who has not paid yet: no x2 on a first visit", async () => {
     const card = await build(programmeMember({ referredBy: { id: "r1" } }));
-
-    expect(card.boost).toEqual({ kind: "referral" });
-    expect(card.boost).not.toHaveProperty("until");
-  });
-
-  it("shows nothing once the referred member has paid", async () => {
-    const card = await build(
-      programmeMember({ referredBy: { id: "r1" }, paidVisits: [{ id: "v" }] })
-    );
 
     expect(card.boost).toBeUndefined();
   });
 
-  it("names the referral when both are waiting: the same call as the visit credit makes", async () => {
+  it("shows only the perk when a referred member also has one waiting", async () => {
     const card = await build(
       programmeMember({ referredBy: { id: "r1" }, rewards: [perk("2026-11-30T10:00:00Z")] })
     );
 
-    expect(card.boost).toEqual({ kind: "referral" });
+    expect(card.boost).toEqual({ kind: "perk", until: "2026-11-30T10:00:00.000Z" });
   });
 
   it("ignores a perk that has lapsed", async () => {
@@ -1058,5 +1076,72 @@ describe("PrismaLoyaltyCardAssembler: the referral share", () => {
         referral: { code: "K7M2Q", url: "not a url" }
       }).success
     ).toBe(false);
+  });
+});
+
+describe("PrismaLoyaltyCardAssembler: the rewards catalogue link and the contact buttons", () => {
+  const programOutput = (() => {
+    const result = run(catalogFixture as CatalogItem[], {
+      ticket: null,
+      freq: null,
+      objective: "equilibrado",
+      investment: "equilibrado",
+      occupancy: "o2",
+      members: "m3"
+    });
+
+    if (isEngineError(result)) throw new Error(result.error);
+
+    return result;
+  })();
+
+  const memberOf = (clinicExtra: Record<string, unknown>, live = true) => ({
+    ...member,
+    tier: "Bronce",
+    lifetimePoints: 175,
+    clinic: {
+      ...member.clinic,
+      slug: "clinica-aurea",
+      ...clinicExtra,
+      onboardingPrograms: live ? [{ output: programOutput }] : []
+    }
+  });
+
+  const build = (value: unknown, base: string | undefined = "https://voone.es") =>
+    new PrismaLoyaltyCardAssembler(
+      {
+        member: { findUnique: vi.fn(async () => value) },
+        ...NO_REFERRAL
+      } as unknown as PrismaClient,
+      SECRET,
+      undefined,
+      base
+    ).assemble(member.id);
+
+  it("links a programme clinic's public club page", async () => {
+    const card = await build(memberOf({}));
+
+    expect(card.template.catalogueUrl).toBe("https://voone.es/club/clinica-aurea");
+  });
+
+  it("has no link for a clinic with no live programme, whose club page would answer 404", async () => {
+    expect((await build(memberOf({}, false))).template.catalogueUrl).toBeUndefined();
+  });
+
+  it("has no link without a base URL or a slug", async () => {
+    expect((await build(memberOf({}), "  ")).template.catalogueUrl).toBeUndefined();
+    expect((await build(memberOf({ slug: null }))).template.catalogueUrl).toBeUndefined();
+  });
+
+  it("keeps the centre's phone and email apart from its own buttons", async () => {
+    const card = await build(
+      memberOf({ contactPhone: "+34 910 00 00 00", contactEmail: "hola@aurea.example" })
+    );
+
+    expect(card.template.contact).toEqual({
+      call: { label: "Llamar al centro", url: "tel:+34910000000" },
+      message: { label: "Escribir al centro", url: "mailto:hola@aurea.example" }
+    });
+    expect(card.template.extraButtons ?? []).toEqual([]);
   });
 });

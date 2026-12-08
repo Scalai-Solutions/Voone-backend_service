@@ -58,7 +58,7 @@ const FIELDS = {
   infoText: "Presenta tu pase en recepción."
 };
 
-const EXISTING = { id: "t1", clinicId: "c1", ...FIELDS };
+const EXISTING = { id: "t1", clinicId: "c1", clinic: { isSandbox: false }, ...FIELDS };
 
 const tierRewards = ["Bronze", "Silver", "Gold", "Platinum", "Diamond"].map((name, index) => ({
   name,

@@ -1,11 +1,17 @@
-import { MemberRewardKind, OnboardingProgramStatus, type PrismaClient } from "@prisma/client";
+import {
+  MemberRewardKind,
+  OnboardingProgramStatus,
+  PointsTransactionKind,
+  type PrismaClient
+} from "@prisma/client";
 
 import { MemberNotFoundError } from "../common/errors/membership.errors";
 import { WalletConfigurationError } from "../common/errors/wallet.errors";
 import { LoyaltyCardAssembler } from "./engine/loyalty-card-assembler";
 import { LoyaltyCard, loyaltyCardSchema, MEMBER_CODE_PATTERN } from "./engine/loyalty-card";
 import { formatCardMessage } from "./engine/card-message";
-import { extraButtonsOf } from "./engine/program-template";
+import { CARD_HISTORY_MAX } from "./engine/history-text";
+import { catalogueUrlFor, contactOf, extraButtonsOf } from "./engine/program-template";
 import { clipCardText } from "./engine/card-text";
 import { clipText } from "./engine/rewards-text";
 import { fitTierBenefits } from "./engine/tier-benefits-text";
@@ -15,12 +21,8 @@ import type { Program } from "../modules/onboarding/engine.types";
 import { presentProgram } from "../modules/onboarding/presentation";
 import { programView } from "../modules/onboarding/runtime/program-view";
 import { toPoints } from "../modules/onboarding/runtime/points-unit";
-import {
-  chooseDouble,
-  DOUBLE_PERK,
-  isReferralPending,
-  PERK_ORDER
-} from "../modules/onboarding/runtime/double-points";
+import { treatmentNameOf } from "../modules/onboarding/runtime/visit-reason";
+import { chooseDouble, DOUBLE_PERK, PERK_ORDER } from "../modules/onboarding/runtime/double-points";
 import { isDoublePointsPerk, nextRewardFor } from "../modules/onboarding/runtime/rules";
 import { tierRewardsSchema } from "../modules/templates/templates.schema";
 
@@ -143,8 +145,7 @@ const tierBenefitsFor = (
  * reception lookup use (double-points.ts), so the card never promises what the credit will not do.
  *
  * Called for a programme centre only, so a legacy clinic pays no extra query. The waiting perk is
- * among the open rewards the member query already loaded; the referral is looked up first and the
- * paid visit only when there is one. Only when the card's list is full (20 rewards) and shows no
+ * among the open rewards the member query already loaded. Only when the card's list is full (20 rewards) and shows no
  * perk is the perk asked for on its own, so a perk is never lost behind a long list. No clock but
  * the expiry filter's `now`.
  */
@@ -157,38 +158,32 @@ const boostFor = async (
   now: Date,
   listFull: boolean
 ): Promise<LoyaltyCard["boost"]> => {
-  const referralPending = await isReferralPending(prisma, member.id);
   let perk: { id: string; expiresAt: Date } | null = null;
+  const open = (member.rewards ?? []).find(
+    (r) => isDoublePointsPerk(r.kind, r.detail) && r.expiresAt.getTime() > now.getTime()
+  );
 
-  if (!referralPending) {
-    const open = (member.rewards ?? []).find(
-      (r) => isDoublePointsPerk(r.kind, r.detail) && r.expiresAt.getTime() > now.getTime()
-    );
-
-    if (open) {
-      perk = { id: "", expiresAt: open.expiresAt };
-    } else if (listFull) {
-      perk = await prisma.memberReward.findFirst({
-        where: {
-          memberId: member.id,
-          kind: MemberRewardKind.VENTAJA,
-          redeemedAt: null,
-          expiresAt: { gt: now },
-          detail: { path: ["perk"], equals: DOUBLE_PERK }
-        },
-        orderBy: [...PERK_ORDER],
-        select: { id: true, expiresAt: true }
-      });
-    }
+  if (open) {
+    perk = { id: "", expiresAt: open.expiresAt };
+  } else if (listFull) {
+    perk = await prisma.memberReward.findFirst({
+      where: {
+        memberId: member.id,
+        kind: MemberRewardKind.VENTAJA,
+        redeemedAt: null,
+        expiresAt: { gt: now },
+        detail: { path: ["perk"], equals: DOUBLE_PERK }
+      },
+      orderBy: [...PERK_ORDER],
+      select: { id: true, expiresAt: true }
+    });
   }
 
-  const decided = chooseDouble(referralPending, perk);
+  const decided = chooseDouble(perk);
 
-  if (!decided.applies || !decided.reason) return undefined;
+  if (!decided.applies) return undefined;
 
-  return decided.reason === "referral"
-    ? { kind: "referral" }
-    : { kind: "perk", until: decided.until ?? undefined };
+  return { kind: "perk", until: decided.until ?? undefined };
 };
 
 /**
@@ -215,6 +210,73 @@ const referralFor = (
 const referralField = (
   referral: LoyaltyCard["referral"]
 ): { referral?: LoyaltyCard["referral"] } => (referral ? { referral } : {});
+
+const HISTORY_KINDS: Record<
+  PointsTransactionKind,
+  NonNullable<LoyaltyCard["history"]>[number]["kind"]
+> = {
+  [PointsTransactionKind.EARN]: "visit",
+  [PointsTransactionKind.REFERRAL]: "referral",
+  [PointsTransactionKind.REDEEM]: "redeem",
+  [PointsTransactionKind.EXPIRY]: "expiry",
+  [PointsTransactionKind.ADJUSTMENT]: "adjustment"
+};
+
+/**
+ * The ledger rows as the card lists them. A programme centre keeps euro progress in the ledger and
+ * shows points (ten per euro), the same conversion as the balance; a row that rounds to nothing is
+ * left out. A positive manual adjustment reads as a gift, a negative one as a correction. A visit
+ * carries the name reception recorded for it, when there is one.
+ */
+const historyFor = (
+  rows: readonly {
+    kind: PointsTransactionKind;
+    points: number;
+    reason?: string | null;
+    createdAt: Date;
+  }[],
+  programme: boolean,
+  zeroPointVisits: readonly { reason?: string | null; occurredAt: Date }[] = []
+): LoyaltyCard["history"] => {
+  const ledger = rows
+    .map((row) => {
+      // Only a visit's reason says what was done; an adjustment's is a staff note.
+      const name =
+        row.kind === PointsTransactionKind.EARN ? treatmentNameOf(row.reason) : undefined;
+
+      return {
+        at: row.createdAt.toISOString(),
+        kind:
+          row.kind === PointsTransactionKind.ADJUSTMENT && row.points > 0
+            ? ("gift" as const)
+            : HISTORY_KINDS[row.kind],
+        // Cut to the schema's limit, not rejected: a long name must not stop the card syncing.
+        ...(name ? { name: clipText(name, 60, true) } : {}),
+        points: programme ? toPoints(row.points) : row.points
+      };
+    })
+    .filter((entry) => entry.points !== 0);
+
+  // A visit that earned nothing (medicine) writes no ledger row; listed at +0 so the client sees
+  // it was recorded rather than missing.
+  const visits = zeroPointVisits.map((visit) => {
+    const name = treatmentNameOf(visit.reason);
+
+    return {
+      at: visit.occurredAt.toISOString(),
+      kind: "visit" as const,
+      ...(name ? { name: clipText(name, 60, true) } : {}),
+      points: 0
+    };
+  });
+
+  // Both lists arrive newest first; a stable sort keeps a same-instant tie in a fixed order.
+  const entries = [...ledger, ...visits]
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, CARD_HISTORY_MAX);
+
+  return entries.length > 0 ? entries : undefined;
+};
 
 /** The most rewards a card shows; the pass only ever lists a handful and counts the rest. */
 const AVAILABLE_REWARDS_LIMIT = 20;
@@ -244,6 +306,23 @@ export class PrismaLoyaltyCardAssembler implements LoyaltyCardAssembler {
           orderBy: [{ expiresAt: "asc" }, { issuedAt: "asc" }, { id: "asc" }],
           take: AVAILABLE_REWARDS_LIMIT,
           select: { title: true, kind: true, detail: true, expiresAt: true }
+        },
+        // The latest movements for the back of the Apple pass, in the same round trip. The id
+        // breaks ties between rows written in the same millisecond so the card is byte-equal each
+        // time. Uses the (memberId, createdAt) index. The reason is read for a visit only, to give
+        // the treatment name reception recorded; for any other kind it is a staff note and is not used.
+        pointsLedger: {
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: CARD_HISTORY_MAX,
+          select: { kind: true, points: true, reason: true, createdAt: true }
+        },
+        // Visits that earned no points have no ledger row; read here so the history still lists
+        // them. Uses the (memberId, occurredAt) index.
+        paidVisits: {
+          where: { progressAwarded: 0, voidedAt: null },
+          orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+          take: CARD_HISTORY_MAX,
+          select: { reason: true, occurredAt: true }
         },
         // The latest clinic message, in the same round trip for the same reason as the programme.
         walletMessage: true,
@@ -324,6 +403,10 @@ export class PrismaLoyaltyCardAssembler implements LoyaltyCardAssembler {
               }))
           }
         : undefined,
+      history: historyFor(member.pointsLedger ?? [], Boolean(live), member.paidVisits ?? []),
+      // Euros, as a programme centre's prices are. Nothing until the first saving.
+      savings:
+        member.savingsCents > 0 ? { cents: member.savingsCents, currency: "EUR" } : undefined,
       // A pending x2, for a programme centre only.
       boost: live
         ? await boostFor(
@@ -351,6 +434,8 @@ export class PrismaLoyaltyCardAssembler implements LoyaltyCardAssembler {
         appLinkText: template.appLinkText ?? undefined,
         appLinkDescription: template.appLinkDescription ?? undefined,
         extraButtons: extraButtonsOf(template.extraButtons),
+        contact: contactOf(member.clinic),
+        catalogueUrl: catalogueUrlFor(this.signupBaseUrl, member.clinic.slug, Boolean(live)),
         pointsLabel: template.pointsLabel,
         tierLabel: template.tierLabel,
         // Clipped, not rejected: texts saved while the template schema still allowed 1200

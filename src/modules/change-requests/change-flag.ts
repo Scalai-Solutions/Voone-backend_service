@@ -81,6 +81,7 @@ const KNOWN_REFUSALS = new Map<string, string>([
   ["Esa alternativa no existe.", "That alternative does not exist."],
   ["Ese artículo no está en el catálogo.", "That item is not in the programme's catalogue."],
   [MANUAL_REFUSALS.price, "That item has no price, so it cannot be a reward."],
+  [MANUAL_REFUSALS.prize, "The clinic has not marked that item as a prize in its catalogue."],
   [
     MANUAL_REFUSALS.category,
     "That item needs a category in the catalogue before it can be a reward."
@@ -133,6 +134,14 @@ const proposeReward = (
 
   if (!row) return refused("That item is not in the clinic's catalogue.");
   if (!isGiftable(row)) return refused("That item cannot be given as a reward.", "unavailable");
+
+  // An owner's request changes a reward only. The admin's "Cambiar" may turn a perk row into a
+  // reward (swapRewardToItem does), but a change request never does.
+  if (!output.chosen.some((c) => c.m.n === milestone)) {
+    const reason = "Ese hito no tiene un premio que se pueda cambiar.";
+
+    return refused(englishRefusal(reason), blockedBy(reason));
+  }
 
   const copy = structuredClone(output);
 

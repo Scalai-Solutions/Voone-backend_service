@@ -1,4 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Settings of the original programme: this suite is not about the tuned ladder (tuning.test.ts is).
+vi.mock("../../src/modules/onboarding/engine.config", async (importOriginal) => {
+  const { referenceTuningMock } = await import("./reference-tuning");
+
+  return referenceTuningMock(importOriginal as never);
+});
 
 import { run } from "../../src/modules/onboarding/engine";
 import type { Answers, CatalogItem, Program } from "../../src/modules/onboarding/engine.types";
@@ -9,6 +16,7 @@ import {
   bonoSessionCents,
   checkRedemption,
   discountAllowance,
+  discountWindowEnd,
   discountWindowStart,
   earningCents,
   includesTreatment,
@@ -21,6 +29,7 @@ import {
   referralRewardAt,
   resolveTier,
   rewardExpiry,
+  sameClinicDay,
   sameIdentity,
   tenureMonths,
   tierKeyOf
@@ -360,13 +369,26 @@ describe("discountAllowance", () => {
     expect(discountAllowance({ tier: tier("plata"), usedThisWindow: 7 })).toBe(0);
   });
 
-  it("resets on 1 January in Madrid, not in UTC", () => {
-    // Midnight on 1 January in Madrid is 23:00 UTC on the 31st. A purchase in that hour
-    // belongs to the new year for the clinic and the old one for a UTC reading.
-    expect(discountWindowStart(at("2026-06-15T12:00:00Z")).toISOString()).toBe(
-      "2025-12-31T23:00:00.000Z"
+  it("resets at midnight on the 1st in Madrid, not in UTC", () => {
+    // Midnight on 1 November in Madrid (CET after the clocks go back) is 23:00 UTC on 31 October,
+    // and on 1 July (CEST) it is 22:00 UTC on 30 June. A purchase in that hour belongs to the new
+    // month for the clinic and the old one for a UTC reading.
+    expect(discountWindowStart(at("2026-11-17T12:00:00Z")).toISOString()).toBe(
+      "2026-10-31T23:00:00.000Z"
     );
-    expect(discountWindowStart(at("2027-01-01T00:30:00Z")).toISOString()).toBe(
+    expect(discountWindowStart(at("2026-07-15T12:00:00Z")).toISOString()).toBe(
+      "2026-06-30T22:00:00.000Z"
+    );
+    expect(discountWindowStart(at("2026-11-01T00:30:00Z")).toISOString()).toBe(
+      "2026-10-31T23:00:00.000Z"
+    );
+  });
+
+  it("ends where the next month begins, so a visit is counted only against its own month", () => {
+    expect(discountWindowEnd(at("2026-11-17T12:00:00Z")).toISOString()).toBe(
+      "2026-11-30T23:00:00.000Z"
+    );
+    expect(discountWindowEnd(at("2026-12-20T12:00:00Z")).toISOString()).toBe(
       "2026-12-31T23:00:00.000Z"
     );
   });
@@ -436,12 +458,9 @@ describe("checkRedemption", () => {
     expect(checkRedemption({ reward, visit, now })).toEqual({ ok: true });
   });
 
-  it("refuses with no visit at all", () => {
-    // The guide's rule, and the reason PaidVisit exists. It is enforced by what the
-    // database can show, not by a flag the caller asserts.
-    const verdict = checkRedemption({ reward, visit: null, now });
-
-    expect(verdict).toMatchObject({ ok: false, reason: "sin_visita_de_pago" });
+  it("allows a redemption with no visit at all", () => {
+    // Reception can hand a gift over whenever the client comes in; a paid visit is not required.
+    expect(checkRedemption({ reward, visit: null, now })).toEqual({ ok: true });
   });
 
   it("refuses a reward already redeemed", () => {
@@ -465,9 +484,7 @@ describe("checkRedemption", () => {
     ).toMatchObject({ ok: false, reason: "caducado" });
   });
 
-  it("reports an expired reward as expired even when there is also no visit", () => {
-    // The more useful reason first: telling a receptionist "no visit" about a lapsed
-    // reward would send them looking for the wrong fix.
+  it("refuses an expired reward with no visit too", () => {
     expect(checkRedemption({ reward, visit: null, now: at("2027-01-01T10:00:00Z") })).toMatchObject(
       { ok: false, reason: "caducado" }
     );
@@ -484,31 +501,28 @@ describe("checkRedemption", () => {
     });
   });
 
-  it("refuses a visit from another day", () => {
+  it("does not refuse this member's visit from another day (the redemption is just not linked to it)", () => {
     expect(
       checkRedemption({ reward, visit: { ...visit, occurredAt: at("2026-10-12T10:00:00Z") }, now })
-    ).toMatchObject({ ok: false, reason: "visita_de_otro_dia" });
+    ).toEqual({ ok: true });
   });
 
+  it("gives a refusal a Spanish sentence a receptionist can act on", () => {
+    const verdict = checkRedemption({ reward, visit: null, now: reward.expiresAt });
+
+    expect(verdict.ok).toBe(false);
+    expect((verdict as { message: string }).message).toMatch(/caducado/);
+  });
+});
+
+describe("sameClinicDay", () => {
   it("reads 'the same day' in Madrid, not UTC", () => {
     // 21:30 UTC is 23:30 in Madrid in October; an hour later it is already tomorrow there,
     // though both instants are the same UTC day. The clinic would call these different days.
-    const late = { ...visit, occurredAt: at("2026-10-13T21:30:00Z") };
+    const late = at("2026-10-13T21:30:00Z");
 
-    expect(checkRedemption({ reward, visit: late, now: at("2026-10-13T21:50:00Z") }).ok).toBe(true);
-    expect(checkRedemption({ reward, visit: late, now: at("2026-10-13T22:30:00Z") })).toMatchObject(
-      {
-        ok: false,
-        reason: "visita_de_otro_dia"
-      }
-    );
-  });
-
-  it("gives every refusal a Spanish sentence a receptionist can act on", () => {
-    const verdict = checkRedemption({ reward, visit: null, now });
-
-    expect(verdict.ok).toBe(false);
-    expect((verdict as { message: string }).message).toMatch(/pago|bono/);
+    expect(sameClinicDay(late, at("2026-10-13T21:50:00Z"))).toBe(true);
+    expect(sameClinicDay(late, at("2026-10-13T22:30:00Z"))).toBe(false);
   });
 });
 
@@ -565,7 +579,7 @@ describe("the decisions the guide left open", () => {
   it("records each provisional answer where it can be found and changed", () => {
     expect(RUNTIME_DECISIONS).toMatchObject({
       tenureStartsAt: "signup",
-      discountWindow: "calendar_year",
+      discountWindow: "calendar_month",
       progressScope: "per_centre",
       surpriseChosenBy: "staff_from_pool",
       reviewsEarnProgress: false

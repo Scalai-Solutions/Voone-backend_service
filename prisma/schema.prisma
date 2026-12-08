@@ -52,6 +52,32 @@ model Clinic {
   billingAddressLine String?
   billingPostalCode  String?
 
+  /// How members reach the centre, from onboarding: tappable call and email buttons on every
+  /// wallet card. Null when unset.
+  contactPhone String?
+  contactEmail String?
+
+  /// What the centre says each kind of perk is worth to a member, in cents, keyed by perk
+  /// ("diag", "mejora", "sorpresa"). Null or a missing key counts as 0: a perk adds to a member's
+  /// savings total only when the centre has put a value on it. The double-points perk is never
+  /// valued. Per clinic rather than per programme, because programmes get replaced.
+  perkValues Json?
+
+  /// True for the "Modo prueba" twin of a real clinic: a private copy where staff try the product
+  /// with their own phone, never counted, listed or messaged as a clinic. Every cross-clinic list
+  /// and aggregate filters it out.
+  isSandbox Boolean @default(false)
+
+  /// On a twin, the real clinic it copies. Unique: a real clinic has at most one twin. RESTRICT,
+  /// so a real clinic cannot be deleted while its twin exists and the twin is never orphaned.
+  sandboxOfId String? @unique
+  sandboxOf   Clinic? @relation("ClinicSandbox", fields: [sandboxOfId], references: [id], onDelete: Restrict)
+  sandbox     Clinic? @relation("ClinicSandbox")
+
+  /// On a twin, which real programme version and card-template timestamp it was last copied from
+  /// (e.g. {programVersion, templateUpdatedAt}), so the copy can tell when the real clinic moved.
+  sandboxCopiedFrom Json?
+
   users                 User[]
   treatments            ClinicTreatment[]
   template              ClinicTemplate?
@@ -71,6 +97,9 @@ model Clinic {
   bonoPlans             BonoPlan[]
   memberBonos           MemberBono[]
   clinicAudiences       ClinicAudience[]
+  memberSavings         MemberSaving[]
+  billing               ClinicBilling?
+  billingInvites        BillingInvite[]
 }
 
 model User {
@@ -239,8 +268,13 @@ model Member {
   /// Distinct from pointsBalance, which is spendable. This one never decreases when a
   /// member redeems, which is what stops spending a reward demoting them — and it is
   /// what the milestone and tier engines read.
-  lifetimePoints Int      @default(0)
-  createdAt      DateTime @default(now())
+  lifetimePoints Int @default(0)
+
+  /// What the programme has saved this member, in cents: the cached SUM of their MemberSaving
+  /// rows, kept in the same transaction as each row so a pass build never scans them. Zero until
+  /// the first saving, and the card shows nothing until then.
+  savingsCents Int      @default(0)
+  createdAt    DateTime @default(now())
 
   /// The submission verbatim. Without it, changing the normalization rules is data loss
   /// rather than a backfill.
@@ -312,6 +346,7 @@ model Member {
   referredBy             Referral?              @relation("Referred")
   notificationDeliveries NotificationDelivery[]
   walletMessage          MemberWalletMessage?
+  savings                MemberSaving[]
 
   @@unique([clinicId, phone])
   @@unique([clinicId, code])
@@ -431,7 +466,7 @@ enum NotificationType {
   POINTS
   TIER
   BIRTHDAY
-  /// Reminder to members whose active bono has gone unused for 30 days.
+  /// Reminder to members whose active bono has gone unused (30 days by default, set per clinic).
   BONO_REMINDER
   /// Asks a returning member (2nd visit onwards) for a Google review.
   REVIEW_REQUEST
@@ -558,8 +593,8 @@ model ClinicNotificationSettings {
   bonoReminderNotify       Boolean @default(true)
   bonoReminderLastRunMonth String?
 
-  createdAt          DateTime             @default(now())
-  updatedAt          DateTime             @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 /// A clinic's copy and switch for one automated message. Absent rows read as the catalog
@@ -574,6 +609,9 @@ model ClinicAutomation {
   body      String
   /// true = a real push (Google TEXT_AND_NOTIFY), false = a silent card message.
   notify    Boolean
+  /// The clinic's timing thresholds, keyed as in the catalog's `timing` fields (e.g.
+  /// {"inactiveDays": 14}). Null or a missing key reads as the catalog default.
+  timing    Json?
   createdAt DateTime        @default(now())
   updatedAt DateTime        @updatedAt
 
@@ -626,12 +664,14 @@ enum PointsTransactionKind {
 /// wrong number simply becomes the truth. Every balance in the system is derived from
 /// these rows, so a bug is fixed by correcting the ledger and replaying it.
 ///
-/// Deliberately holds NO treatment data. An append-only table and the Art. 17 right to
-/// erasure cannot both hold if special-category data is in it: erasing would mean
-/// breaking the one invariant this table exists to guarantee. Treatments, if a clinic is
-/// ever permitted to record them (VOO-5), live in their own erasable table that this one
-/// references by id and does not depend on. See
-/// docs/superpowers/specs/2026-09-25-points-ledger-design.md.
+/// Holds no diagnosis or clinical note. It does hold, in `reason`, the NAME of the treatment
+/// reception picked from the catalogue for a visit ("Visita de pago: Limpieza facial"); the
+/// card's history shows it back to the member (Nov 2026). That name can reveal health
+/// information, so it is covered in the data-processing agreement, and an erased member's
+/// rows are anonymised with the member. The original design (docs/superpowers/specs/
+/// 2026-09-25-points-ledger-design.md) kept treatments out of this table entirely; the
+/// visit code no longer does, and the helper that reads a name back is
+/// runtime/visit-reason.ts, the only place that may.
 model PointsTransaction {
   id       String @id @default(uuid())
   memberId String
@@ -649,8 +689,9 @@ model PointsTransaction {
   points Int
   kind   PointsTransactionKind
 
-  /// Staff-authored, for ADJUSTMENT. Free text and therefore never a treatment name:
-  /// the UI must not offer one, and nothing here should be parsed.
+  /// For a visit credit, what reception recorded ("Visita de pago: <names>", read back only by
+  /// runtime/visit-reason.ts). For ADJUSTMENT it is a staff note: free text, never shown to a
+  /// member and never read as a treatment name.
   reason String?
 
   /// Opaque pointer at whatever caused this — a scan, an import, a referral. Carries no
@@ -673,6 +714,56 @@ model PointsTransaction {
   @@index([memberId, createdAt])
   /// Metrics go the other way: a clinic's movements over a period.
   @@index([clinicId, createdAt])
+}
+
+/// What a member has saved through the programme: one row per gift redeemed or discount taken.
+///
+/// Append-only, like the points ledger: a correction is a negative ADJUSTMENT row, never an edit.
+/// Holds amounts and where they came from, never what was bought (see PointsTransaction on why a
+/// treatment name does not belong in a table kept for the record). `Member.savingsCents` is the
+/// cached sum, written in the same transaction as the row.
+model MemberSaving {
+  id       String @id @default(uuid())
+  clinicId String
+  clinic   Clinic @relation(fields: [clinicId], references: [id])
+  memberId String
+  member   Member @relation(fields: [memberId], references: [id])
+
+  kind MemberSavingKind
+
+  /// Signed cents. Positive for a saving, negative only for an ADJUSTMENT. A database CHECK keeps
+  /// it non-zero, and positive for every kind but ADJUSTMENT.
+  cents Int
+
+  /// What makes this saving unique for the member: "reward:<id>" for a gift or perk redeemed,
+  /// "visit:<id>" for the discounts taken in a visit. With the member it is the idempotency key,
+  /// so a retried redemption or visit cannot count twice.
+  sourceKey String
+
+  /// The tier discount applied, as a fraction ("0.1"), kept for a DISCOUNT row. A snapshot taken
+  /// with the visit: the tier a member holds changes, what they saved then does not.
+  discountRate Decimal? @db.Decimal(5, 4)
+
+  /// A staff note on an ADJUSTMENT. Never shown to a member.
+  reason String?
+
+  createdAt DateTime @default(now())
+  createdBy String?
+
+  @@unique([memberId, sourceKey])
+  @@index([memberId, createdAt])
+  @@index([clinicId, createdAt])
+}
+
+enum MemberSavingKind {
+  /// A reward from the ladder, the recurring reward or a referral reward, at its retail value.
+  GIFT
+  /// A perk the centre has put a value on.
+  PERK
+  /// The tier's discount on cosmetics bought in a visit.
+  DISCOUNT
+  /// A correction by hand, either way.
+  ADJUSTMENT
 }
 
 /// A short-lived permission to download one member's pass, handed to the browser that
@@ -753,6 +844,11 @@ model CatalogItem {
 
   /// The centre's own cost ratio for this row, 0 to 1. Beats the category default.
   costPctOverride Float?
+
+  /// The centre's "Prize (Y/N)" answer. Null means the centre never said. Once ANY row of a
+  /// clinic's catalogue has an answer, only rows marked true can be a prize (see
+  /// `prizeOff` in the engine); a clinic that never answered keeps the engine's own rules.
+  prizeEligible Boolean?
 
   /// The price is Voone's estimate rather than the centre's figure, so it is excluded
   /// from ticket estimation.
@@ -878,6 +974,11 @@ model PaidVisit {
   /// divided by its sessions. Cents, for the same reason as CatalogItem.priceCents.
   amountCents Int
 
+  /// What the client actually paid ("Dinero gastado"), medicine included, which earns no
+  /// progress and so is missing from amountCents. Equals amountCents for a bono session.
+  /// Defaults to 0 only so a backend older than this column can still record visits.
+  paidCents Int @default(0)
+
   /// False when the visit was retail only. A referral counts on the referred person's
   /// first payment for a TREATMENT, so buying a moisturiser must not trigger it.
   hasTreatment Boolean @default(true)
@@ -886,6 +987,11 @@ model PaidVisit {
   /// allowance rather than stored as a running total, so a correction is a row, not an
   /// edit.
   discountedProducts Int @default(0)
+
+  /// What those cosmetics cost at list price, in cents, as reception entered it (prefilled from the
+  /// centre's price sheet). Null when reception gave no price, in which case the visit saves the
+  /// member nothing on record: the discount is never guessed.
+  discountedListCents Int?
 
   /// Minted by the caller. A double tap at reception must not pay a client twice.
   idempotencyKey String
@@ -914,6 +1020,17 @@ model PaidVisit {
   /// Whole euros of progress awarded by hand with this visit ("bonus points", optional).
   /// Included in progressAwarded, held separately so an audit can tell purchase from gift.
   bonusProgress Int?
+
+  /// What the visit was, as the history shows it ("Visita de pago: Hiperhidrosis"). Kept on the
+  /// visit because one that earns nothing (medicine) has no ledger row to carry it.
+  reason String?
+
+  /// Set when reception voided the visit as wrongly recorded. The row is never deleted: it stays as
+  /// the record of what was entered and who took it back. Every read of "what the client did" skips
+  /// a voided visit; the points, savings and bono session it gave are taken back with new rows.
+  voidedAt   DateTime?
+  voidedBy   String?
+  voidReason String?
 
   redemptions MemberReward[] @relation("RedeemedAt")
 
@@ -1147,6 +1264,11 @@ model ChangeRequest {
   appliedAt      DateTime?
   appliedByEmail String?
 
+  /// True when the ticket was approved and applied by the system at the moment the centre made the
+  /// change (treatments and bono plans), with nobody at Voone in between. Such a ticket is a record,
+  /// stored already resolved and applied; it is never reopened.
+  autoApproved Boolean @default(false)
+
   /// The draft programme created from this ticket, when there is one. Several tickets may
   /// point at one draft; a ticket links at most one.
   programId String?
@@ -1182,4 +1304,61 @@ model ChangeRequestMessage {
   createdAt   DateTime                @default(now())
 
   @@index([requestId, createdAt])
+}
+
+enum BillingStatus {
+  NONE
+  ACTIVE
+  PAST_DUE
+  CANCELED
+}
+
+enum BillingInterval {
+  MONTH
+  YEAR
+}
+
+/// What a clinic pays Voone. One row per clinic, kept apart from Clinic so billing churn never
+/// touches the clinic row. Changed only by Stripe webhooks, except billingStartsAt, which an admin
+/// sets for a clinic that was live before billing existed.
+model ClinicBilling {
+  id                   String           @id @default(uuid())
+  clinicId             String           @unique
+  clinic               Clinic           @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  stripeCustomerId     String?          @unique
+  stripeSubscriptionId String?          @unique
+  status               BillingStatus    @default(NONE)
+  interval             BillingInterval?
+  /// Paid up to this moment.
+  currentPeriodEnd     DateTime?
+  /// Set by the first failed renewal, cleared by a paid invoice. The grace period runs from here.
+  pastDueSince         DateTime?
+  /// Admin-set date from which a clinic that was already live must pay.
+  billingStartsAt      DateTime?
+  /// Orders events, so an old event never overwrites a newer state.
+  lastStripeEventAt    DateTime?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+}
+
+/// Every Stripe event applied, so a redelivered webhook is a no-op. The id is Stripe's event id.
+model StripeEvent {
+  id          String    @id
+  type        String
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+}
+
+/// A payment link a Voone admin sends to a clinic. Only the SHA-256 of the token is stored.
+model BillingInvite {
+  id                 String    @id @default(uuid())
+  clinicId           String
+  clinic             Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  tokenHash          String    @unique
+  expiresAt          DateTime
+  usedAt             DateTime?
+  includesOnboarding Boolean   @default(false)
+  createdAt          DateTime  @default(now())
+
+  @@index([clinicId, createdAt])
 }

@@ -19,17 +19,24 @@ import { classify, isGiftable } from "../../modules/onboarding/engine";
 import { TIERS } from "../../modules/onboarding/engine.config";
 import type { CategoryCode, Program, TierCode } from "../../modules/onboarding/engine.types";
 import {
-  answersSchema,
+  draftBodySchema,
+  splitDraftBody,
   catalogPatchSchema,
   catalogReplaceSchema,
   csvImportSchema,
+  perkValuesSchema,
   redeemSchema,
   calculatorSchema,
   swapSchema,
+  recurringSchema,
+  thresholdSchema,
+  addMilestoneSchema,
   textsSchema,
   benefitOverridesSchema,
+  tierRulesSchema,
   tierBenefitsSchema,
-  visitSchema
+  visitSchema,
+  voidVisitSchema
 } from "../../modules/onboarding/onboarding.schema";
 import {
   OnboardingError,
@@ -164,6 +171,8 @@ export const createOnboardingRouter = (deps: OnboardingRouterDeps): Router => {
         categoryId: row.categoryId,
         costPctOverride: row.costPctOverride,
         estimated: row.estimated,
+        // The centre's Y/N answer; null when it never gave one.
+        prize: row.prizeEligible,
         position: row.position,
         category: c?.cat ?? null,
         classifiedBy: c?.src ?? null,
@@ -275,8 +284,22 @@ export const createOnboardingRouter = (deps: OnboardingRouterDeps): Router => {
     requireStaff,
     asyncHandler(async (req, res) => {
       const clinicId = await clinicOr404(req.params.clinicId);
-      const answers = parse(answersSchema, req.body);
-      const draft = await deps.onboarding.createDraft(clinicId, answers);
+      const { answers, options } = splitDraftBody(parse(draftBodySchema, req.body));
+      const draft = await deps.onboarding.createDraft(clinicId, answers, options);
+
+      res.status(201).json(forAdmin(draft));
+    })
+  );
+
+  /**
+   * A new draft from the live programme's answers and today's catalogue: how a change to the
+   * Prize (Y/N) answers reaches a clinic that is already live. Only a draft; publishing is separate.
+   */
+  router.post(
+    "/admin/clinics/:clinicId/onboarding/programs/redraft",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const draft = await deps.onboarding.redraftFromLive(await clinicOr404(req.params.clinicId));
 
       res.status(201).json(forAdmin(draft));
     })
@@ -293,8 +316,8 @@ export const createOnboardingRouter = (deps: OnboardingRouterDeps): Router => {
     requireStaff,
     asyncHandler(async (req, res) => {
       const clinicId = await clinicOr404(req.params.clinicId);
-      const answers = parse(answersSchema, req.body);
-      const program = await deps.onboarding.preview(clinicId, answers);
+      const { answers, options } = splitDraftBody(parse(draftBodySchema, req.body));
+      const program = await deps.onboarding.preview(clinicId, answers, options);
 
       res.json({
         program: presentProgram(program, { forAdmin: true }),
@@ -392,6 +415,95 @@ export const createOnboardingRouter = (deps: OnboardingRouterDeps): Router => {
     })
   );
 
+  router.patch(
+    "/admin/clinics/:clinicId/onboarding/programs/:programId/recurring",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const clinicId = await clinicOr404(req.params.clinicId);
+      const choice = parse(recurringSchema, req.body);
+
+      res.json(
+        forAdmin(await deps.onboarding.swapRecurringReward(clinicId, req.params.programId, choice))
+      );
+    })
+  );
+
+  router.post(
+    "/admin/clinics/:clinicId/onboarding/programs/:programId/milestones",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const clinicId = await clinicOr404(req.params.clinicId);
+      const { band, realSpend, choice } = parse(addMilestoneSchema, req.body);
+
+      res.json(
+        forAdmin(
+          await deps.onboarding.addMilestone(
+            clinicId,
+            req.params.programId,
+            band,
+            realSpend,
+            choice
+          )
+        )
+      );
+    })
+  );
+
+  router.delete(
+    "/admin/clinics/:clinicId/onboarding/programs/:programId/milestones/:milestone",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const clinicId = await clinicOr404(req.params.clinicId);
+      const milestone = Number(req.params.milestone);
+
+      if (!Number.isInteger(milestone) || milestone < 1) {
+        throw new MembershipValidationError("milestone: indica un número de hito válido");
+      }
+
+      res.json(
+        forAdmin(await deps.onboarding.removeMilestone(clinicId, req.params.programId, milestone))
+      );
+    })
+  );
+
+  router.put(
+    "/admin/clinics/:clinicId/onboarding/programs/:programId/milestones/:milestone/threshold",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const clinicId = await clinicOr404(req.params.clinicId);
+      const { realSpend } = parse(thresholdSchema, req.body);
+      const milestone = Number(req.params.milestone);
+
+      if (!Number.isInteger(milestone) || milestone < 1) {
+        throw new MembershipValidationError("milestone: indica un número de hito válido");
+      }
+
+      res.json(
+        forAdmin(
+          await deps.onboarding.setMilestoneThreshold(
+            clinicId,
+            req.params.programId,
+            milestone,
+            realSpend
+          )
+        )
+      );
+    })
+  );
+
+  router.put(
+    "/admin/clinics/:clinicId/onboarding/programs/:programId/recurring/every",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const clinicId = await clinicOr404(req.params.clinicId);
+      const { realSpend } = parse(thresholdSchema, req.body);
+
+      res.json(
+        forAdmin(await deps.onboarding.setRecurringEvery(clinicId, req.params.programId, realSpend))
+      );
+    })
+  );
+
   router.put(
     "/admin/clinics/:clinicId/onboarding/programs/:programId/tiers/:tier/benefits",
     requireStaff,
@@ -408,6 +520,30 @@ export const createOnboardingRouter = (deps: OnboardingRouterDeps): Router => {
         forAdmin(
           await deps.onboarding.setTierBenefits(clinicId, req.params.programId, tier, benefits)
         )
+      );
+    })
+  );
+
+  /**
+   * Sets a tier's REAL rules on a DRAFT: `{ multiplier?, discountPercent?, birthday? }` (see
+   * tierRulesSchema). Unlike benefit-overrides, these change what visits apply and what the pass and
+   * the birthday message say. Answers 200 with the same body as `GET /programs/:programId`; 409 when
+   * the programme is not a draft, changed under the editor, or the change is refused.
+   */
+  router.put(
+    "/admin/clinics/:clinicId/onboarding/programs/:programId/tiers/:tier/rules",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const clinicId = await clinicOr404(req.params.clinicId);
+      const rules = parse(tierRulesSchema, req.body);
+      const tier = req.params.tier as TierCode;
+
+      if (!TIERS.includes(tier)) {
+        throw new MembershipValidationError("tier: indica un nivel válido");
+      }
+
+      res.json(
+        forAdmin(await deps.onboarding.setTierRules(clinicId, req.params.programId, tier, rules))
       );
     })
   );
@@ -480,6 +616,34 @@ export const createOnboardingRouter = (deps: OnboardingRouterDeps): Router => {
     })
   );
 
+  /** What the centre says each perk is worth to a member, which the savings total counts. */
+  router.get(
+    "/admin/clinics/:clinicId/onboarding/perk-values",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      res.json(await deps.onboarding.perkValues(await clinicOr404(req.params.clinicId)));
+    })
+  );
+
+  router.put(
+    "/admin/clinics/:clinicId/onboarding/perk-values",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const edits = parse(perkValuesSchema, req.body);
+
+      res.json(await deps.onboarding.setPerkValues(await clinicOr404(req.params.clinicId), edits));
+    })
+  );
+
+  /** Whether the clinic marks prizes, and whether its live programme predates the current answers. */
+  router.get(
+    "/admin/clinics/:clinicId/onboarding/prize-status",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      res.json(await deps.onboarding.prizeStatus(await clinicOr404(req.params.clinicId)));
+    })
+  );
+
   router.get(
     "/admin/clinics/:clinicId/onboarding/recalibration",
     requireStaff,
@@ -548,7 +712,8 @@ export const createOnboardingRouter = (deps: OnboardingRouterDeps): Router => {
               lines: body.lines.map((l) => ({
                 name: l.name,
                 amountEuro: l.amountEuro,
-                category: l.category as CategoryCode | undefined
+                category: l.category as CategoryCode | undefined,
+                discountedListPriceEuro: l.discountedListPriceEuro
               })),
               discountedProducts: body.discountedProducts
             }
@@ -566,6 +731,29 @@ export const createOnboardingRouter = (deps: OnboardingRouterDeps): Router => {
       // 200 for a retry as well as a first call, as the points routes do: a caller that
       // retries is not doing anything wrong and should not see an error.
       res.status(200).json(outcome);
+    })
+  );
+
+  /**
+   * Takes back a visit recorded by mistake (see VisitService.voidVisit for what is undone and when
+   * it is refused). 200 for a retry as well as a first call, like recording one.
+   */
+  router.post(
+    "/clinics/:slug/visits/:visitId/void",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const clinic = await deps.findClinic(req.params.slug);
+      const body = parse(voidVisitSchema, req.body ?? {});
+      const actor = req.header("x-actor")?.trim().slice(0, 254);
+
+      res.status(200).json(
+        await requireVisits().voidVisit({
+          clinicId: clinic.id,
+          visitId: req.params.visitId,
+          ...(body.reason ? { reason: body.reason } : {}),
+          ...(actor ? { voidedBy: actor } : {})
+        })
+      );
     })
   );
 

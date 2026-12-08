@@ -1,8 +1,12 @@
 import { benefitLinesFor, visibleBenefits, type PresentedBenefitLine } from "./benefit-lines";
 import { blockingReview, informationalNotes } from "./engine";
-import { MIN_TENURE, TIERS, TIER_BENEFITS, TIER_NAMES } from "./engine.config";
-import type { Program, TierCode } from "./engine.types";
-import { itemsTitle, rewardTitle } from "./reward-title";
+import { MIN_TENURE, P, TIERS, TIER_NAMES, tierBenefitOf } from "./engine.config";
+import type { AlgorithmMeta, ChosenReward, Program, TierCode } from "./engine.types";
+import { generatorOf, type Generator } from "./generator";
+import { recurringUndecided, undecidedRewards } from "./tier-pending";
+import { birthdayTitle, itemsTitle, rewardTitle } from "./reward-title";
+import { bandRange } from "./ladder-edit";
+import { spendRange } from "./threshold";
 
 /**
  * A programme as a centre is allowed to see it.
@@ -30,6 +34,20 @@ export interface PresentedItem {
   name: string;
 }
 
+/**
+ * What a reward is, for the icon and the "Cambiar" panel: a catalogue treatment, a catalogue
+ * product (every item retail), double points, a surprise, or a free text the admin wrote.
+ */
+export type PresentedRewardKind = "tratamiento" | "producto" | "doble" | "sorpresa" | "libre";
+
+export const rewardKindOf = (chosen: Pick<ChosenReward, "o" | "special">): PresentedRewardKind => {
+  if (chosen.special) return chosen.special.kind;
+
+  return chosen.o.items.length > 0 && chosen.o.items.every((i) => i.cat === "COS")
+    ? "producto"
+    : "tratamiento";
+};
+
 export interface PresentedMilestone {
   n: number;
   /** Which tier band it sits in, 1 to 4 — the ladder is shown grouped by band. */
@@ -53,8 +71,16 @@ export interface PresentedMilestone {
    * centre's own presentation never carries it. Present only on reward milestones.
    */
   rewardValueEuro?: number;
+  /**
+   * ADMIN ONLY: the whole euros of spend this row (a reward, a perk or a tier step) may be moved to,
+   * both ends included, so the screen states the same limits the edit enforces. Absent with no room.
+   */
+  spendRange?: { min: number; max: number };
   reward?: {
     name: string;
+    kind: PresentedRewardKind;
+    /** What double points or a surprise is; absent for a catalogue reward or a free text. */
+    description?: string;
     items: PresentedItem[];
     /** What the centre may swap this for without breaking the ladder. */
     alternatives: Array<{ name: string; items: PresentedItem[] }>;
@@ -81,14 +107,31 @@ export interface PresentedTier {
    * screen can edit, hide, show and restore any of them. `benefits` is its visible texts.
    */
   benefitLines: PresentedBenefitLine[];
+  /**
+   * ADMIN ONLY: the whole euros of spend a reward added to the band this tier holds may sit at,
+   * both ends included. Absent for Diamante, which holds no band, and for the centre.
+   */
+  addRange?: { min: number; max: number };
+  /**
+   * ADMIN ONLY: the tier's real rules as the editor prefills them. `birthday.itemId` only for a
+   * one-item catalogue gift, `priceEuro` only for a typed one; null when the tier has no gift.
+   */
+  rules?: {
+    multiplier: number;
+    discountPercent: number;
+    birthday: { name: string; itemId?: string; priceEuro?: number } | null;
+  };
 }
 
 export interface PresentedProgram {
   estimates: { segment: string; ticket: number; visitsPerYear: number; annualSpend: number };
   tiers: PresentedTier[];
   ladder: PresentedMilestone[];
-  /** After Diamante: one reward for every `every` euros a client pays. */
-  recurring: { every: number; name: string };
+  /**
+   * After Diamante: one reward for every `every` euros a client pays. `kind` and `description` as
+   * on a ladder reward, for the icon and the "Cambiar" panel.
+   */
+  recurring: { every: number; name: string; kind: PresentedRewardKind; description?: string };
   /**
    * `minRevenue` is what the centre has earned at least from the people referred when the referrer
    * reaches this step: each one paid for a treatment, so each spent at least one average ticket.
@@ -106,6 +149,18 @@ export interface PresentedProgram {
    * unless the programme is presented for an admin: a centre's own view carries no warnings.
    */
   notes: string[];
+  /**
+   * ADMIN ONLY, like the fields below it: which engine made the programme. A programme from the tier
+   * algorithm has steps the clinic must choose by hand and edits that would stop it being the
+   * algorithm's, so the admin screen shows and hides controls from this.
+   */
+  generator?: Generator;
+  /** New generator only: how it was built (frequency, where the first Bronce milestone sits). */
+  algorithm?: AlgorithmMeta;
+  /** Milestone numbers (`n`) of rewards with no gift chosen yet. Each blocks publishing until chosen. */
+  pendingMilestones?: number[];
+  /** Diamante's repeating reward has no gift chosen yet. Blocks publishing until chosen. */
+  recurringPending?: boolean;
 }
 
 /**
@@ -127,6 +182,27 @@ export interface PresentOptions {
    */
   forAdmin?: boolean;
 }
+
+/** A tier's real rules, for the admin editor's prefill. */
+const tierRulesOf = (program: Program, key: TierCode): NonNullable<PresentedTier["rules"]> => {
+  const b = tierBenefitOf(key, program.tierRules);
+  const gift = program.gifts[key] ?? {};
+  const name = birthdayTitle(gift);
+  const items = gift.birthday?.items ?? [];
+
+  return {
+    multiplier: b.mult,
+    discountPercent: Math.round(b.discount * 100),
+    birthday:
+      name === undefined
+        ? null
+        : {
+            name,
+            ...(items.length === 1 ? { itemId: items[0].id } : {}),
+            ...(gift.birthdayName ? { priceEuro: gift.birthday?.value ?? 0 } : {})
+          }
+  };
+};
 
 export const presentProgram = (
   program: Program,
@@ -150,6 +226,8 @@ export const presentProgram = (
 
     tiers: TIERS.map((key, i) => {
       const benefitLines = benefitLinesFor(key, program);
+      // The band a client climbs while in this tier is band i + 1.
+      const addRange = options.forAdmin ? bandRange(program, i + 1) : null;
 
       return {
         key,
@@ -158,7 +236,9 @@ export const presentProgram = (
         minTenureMonths: MIN_TENURE[key],
         benefits: visibleBenefits(benefitLines),
         customBenefits: program.customBenefits?.[key] ?? [],
-        benefitLines
+        benefitLines,
+        ...(addRange ? { addRange } : {}),
+        ...(options.forAdmin ? { rules: tierRulesOf(program, key) } : {})
       };
     }),
 
@@ -178,8 +258,12 @@ export const presentProgram = (
       const chosen = rewardAt.get(m.n);
 
       if (m.type === "premio" && chosen) {
+        const kind = rewardKindOf(chosen);
+
         base.reward = {
           name: rewardTitle(chosen),
+          kind,
+          ...(chosen.special?.desc ? { description: chosen.special.desc } : {}),
           items: itemsOf(chosen.o.items),
           alternatives: chosen.alts.map((a) => ({
             name: itemsTitle(a.items),
@@ -195,14 +279,21 @@ export const presentProgram = (
         base.perk = { kind: m.perk.kind, name: m.perk.name, description: m.perk.desc };
       }
 
+      // Every row may be moved by the admin, tier steps included (see `moveMilestone`).
+      const range = options.forAdmin ? spendRange(program, m.n) : null;
+
+      if (range) base.spendRange = range;
+
       return base;
     }),
 
     recurring: {
       // Progress runs ×1.3 in Diamante, so a reward every `every` of progress is one every
       // `every / 1.3` euros actually paid, and the euros paid are what a centre reads.
-      every: Math.round(program.rec.every / TIER_BENEFITS.diamante.mult),
-      name: rewardTitle(program.rec)
+      every: Math.round(program.rec.every / tierBenefitOf("diamante", program.tierRules).mult),
+      name: rewardTitle(program.rec),
+      kind: rewardKindOf(program.rec),
+      ...(program.rec.special?.desc ? { description: program.rec.special.desc } : {})
     },
 
     referrals: program.refLad.map((r) => ({
@@ -211,7 +302,7 @@ export const presentProgram = (
       minRevenue: r.n * program.est.ticket
     })),
 
-    welcomeProgress: program.welcome,
+    welcomeProgress: P.welcomeProgress,
 
     familyAndFriends: {
       title: "Family & Friends",
@@ -222,6 +313,14 @@ export const presentProgram = (
 
     adaptations: program.adapt.filter((note) => !note.startsWith(COST_NOTE_PREFIX)),
     review: blockingReview(program.review),
-    notes: options.forAdmin ? informationalNotes(program.review) : []
+    notes: options.forAdmin ? informationalNotes(program.review) : [],
+    ...(options.forAdmin
+      ? {
+          generator: generatorOf(program),
+          ...(program.algorithm ? { algorithm: program.algorithm } : {}),
+          pendingMilestones: undecidedRewards(program).map((m) => m.n),
+          recurringPending: recurringUndecided(program)
+        }
+      : {})
   };
 };

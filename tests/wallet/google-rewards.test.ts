@@ -354,3 +354,48 @@ describe("Google card: the new fields can never stop the points updating", () =>
     await expect(provider().syncCard(ref, rewardsPass)).rejects.toThrow();
   });
 });
+
+describe("Google card: the alert when a member earns points or moves up a tier", () => {
+  const patches = () => google.calls.filter((call) => call.method === "PATCH");
+  const notified = () => patches().some((call) => call.body?.notifyPreference === "notifyOnUpdate");
+
+  it("asks Google to notify when a sync carries more points than the card holds", async () => {
+    await issue(rewardsPass);
+    google.calls.length = 0;
+
+    await provider().syncCard(ref, { ...rewardsPass, points: rewardsPass.points + 500 });
+
+    expect(notified()).toBe(true);
+    expect(moduleOf("points")?.body).toBe(String(rewardsPass.points + 500));
+  });
+
+  it("asks once for a visit that also unlocks a reward, not once per patch", async () => {
+    await issue({ ...rewardsPass, rewards: { available: [] } });
+    google.calls.length = 0;
+
+    await provider().syncCard(ref, { ...rewardsPass, points: rewardsPass.points + 500 });
+
+    // Google allows three alerts a day per pass: the rewards patch that follows must not spend one.
+    expect(
+      patches().filter((call) => call.body?.notifyPreference === "notifyOnUpdate")
+    ).toHaveLength(1);
+  });
+
+  it("stays silent when the card is synced again unchanged, as a bulk refresh does", async () => {
+    await issue(rewardsPass);
+    google.calls.length = 0;
+
+    await provider().syncCard(ref, rewardsPass);
+
+    expect(notified()).toBe(false);
+  });
+
+  it("stays silent when points go down", async () => {
+    await issue(rewardsPass);
+    google.calls.length = 0;
+
+    await provider().syncCard(ref, { ...rewardsPass, points: rewardsPass.points - 400 });
+
+    expect(notified()).toBe(false);
+  });
+});

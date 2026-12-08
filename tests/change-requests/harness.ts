@@ -14,6 +14,7 @@ import { PrismaCatalogRepository } from "../../src/modules/onboarding/catalog.re
 import { OnboardingService } from "../../src/modules/onboarding/onboarding.service";
 import { PrismaChangeRequestRepository } from "../../src/modules/change-requests/prisma.repository";
 import { ChangeRequestService } from "../../src/modules/change-requests/service";
+import { assertNotSandbox } from "../../src/modules/sandbox/sandbox.guard";
 import { createChangeRequestsRouter } from "../../src/routes/v1/change-requests.route";
 
 export interface Who {
@@ -42,7 +43,7 @@ export const ticketBody = (over: Record<string, unknown> = {}) => ({
  * in parallel on one database; the hooks it registers create the two clinics and wipe their
  * tickets around every test.
  */
-export const useRouteHarness = (prefix: string) => {
+export const useRouteHarness = (prefix: string, options: { autoApprove?: boolean } = {}) => {
   const slugA = `${prefix}-a`;
   const slugB = `${prefix}-b`;
   const slugs = [slugA, slugB];
@@ -51,7 +52,8 @@ export const useRouteHarness = (prefix: string) => {
   const onboarding = new OnboardingService(db, catalogRepository);
   const service = new ChangeRequestService(new PrismaChangeRequestRepository(db), {
     changes: new PrismaCatalogueChanges(db),
-    programs: new PrismaProgramDrafts(db, onboarding)
+    programs: new PrismaProgramDrafts(db, onboarding),
+    ...(options.autoApprove ? { autoApprove: true } : {})
   });
   const app = express();
 
@@ -62,7 +64,8 @@ export const useRouteHarness = (prefix: string) => {
       service,
       flag: new ChangeFlagService(prismaChangeFlagDeps(db, onboarding, catalogRepository)),
       findClinic: (slug) => findClinicBySlug(db, slug),
-      clinicExists: async (id) => (await db.clinic.count({ where: { id } })) > 0
+      clinicExists: async (id) => (await db.clinic.count({ where: { id } })) > 0,
+      assertNotSandbox: (id) => assertNotSandbox(db, id)
     })
   );
   app.use(errorHandler);

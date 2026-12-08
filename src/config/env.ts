@@ -123,6 +123,11 @@ const envSchema = z.object({
   // loop, which is the only reason to separate them.
   WALLET_WORKER_IN_PROCESS: booleanEnv,
 
+  // Which engine builds a NEW onboarding programme: "v1" is the original engine, "v2" the team's tier
+  // algorithm (Algoritmo_2, Preset A). "v1" by default, so shipping the code changes no clinic; a
+  // stored programme is never regenerated because of this setting, and keeps the engine that made it.
+  ONBOARDING_GENERATOR: z.enum(["v1", "v2"]).default("v1"),
+
   // The central notification dispatcher: ONE daily job that runs every time-based automation
   // (birthday, inactive bono, review request, monthly referral push). Defaults to 09:00
   // Europe/Madrid. Every send is idempotent, so a restart or a second replica cannot duplicate.
@@ -178,6 +183,66 @@ const envSchema = z.object({
       })
       .optional()
   ),
+
+  // Stripe billing for clinics. All optional: unless the key, the webhook secret, both prices and
+  // the tax rate are present, billing is off. No billing route needs Stripe, nothing is enforced,
+  // and the app behaves exactly as before. The prefixes catch the usual slip of pasting the wrong
+  // kind of id, which would otherwise fail only when a clinic tried to pay. Only sandbox keys
+  // (sk_test_ or rk_test_) are used until the live account is deliberately connected.
+  STRIPE_SECRET_KEY: z.preprocess(
+    blankIsUnset,
+    z
+      .string()
+      .regex(/^[sr]k_(test|live)_/, "STRIPE_SECRET_KEY must be a secret or restricted key")
+      .optional()
+  ),
+  STRIPE_WEBHOOK_SECRET: z.preprocess(
+    blankIsUnset,
+    z
+      .string()
+      .regex(/^whsec_/, "STRIPE_WEBHOOK_SECRET must start with whsec_")
+      .optional()
+  ),
+  STRIPE_PRICE_MONTHLY: z.preprocess(
+    blankIsUnset,
+    z
+      .string()
+      .regex(/^price_/, "STRIPE_PRICE_MONTHLY must be a price id")
+      .optional()
+  ),
+  STRIPE_PRICE_YEARLY: z.preprocess(
+    blankIsUnset,
+    z
+      .string()
+      .regex(/^price_/, "STRIPE_PRICE_YEARLY must be a price id")
+      .optional()
+  ),
+  // The fixed 21% IVA tax rate applied to every subscription.
+  STRIPE_TAX_RATE_ES_21: z.preprocess(
+    blankIsUnset,
+    z.string().regex(/^txr_/, "STRIPE_TAX_RATE_ES_21 must be a tax rate id").optional()
+  ),
+  // The customer-portal configuration passed explicitly when a portal session is created. Without
+  // it Stripe uses the account's default configuration.
+  STRIPE_PORTAL_CONFIGURATION: z.preprocess(
+    blankIsUnset,
+    z
+      .string()
+      .regex(/^bpc_/, "STRIPE_PORTAL_CONFIGURATION must be a portal configuration id")
+      .optional()
+  ),
+
+  // "Modo prueba": the sandbox twin of a clinic. Off unless SANDBOX_ENABLED is exactly "true", so
+  // shipping the code changes no clinic. SANDBOX_CLINIC_IDS is an optional comma-separated
+  // allowlist for a pilot: empty means every clinic once enabled. Both may be left blank.
+  SANDBOX_ENABLED: z.preprocess(
+    blankIsUnset,
+    z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true")
+  ),
+  SANDBOX_CLINIC_IDS: z.preprocess(blankIsUnset, z.string().optional()),
 
   SENDGRID_API_KEY: z.string().min(1).optional(),
   SENDGRID_FROM_EMAIL: z.string().email("SENDGRID_FROM_EMAIL must be a valid email").optional(),

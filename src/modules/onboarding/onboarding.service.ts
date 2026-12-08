@@ -1,3 +1,4 @@
+import type { BillingGuard } from "../billing/billing.guard";
 import {
   OnboardingProgramStatus,
   Prisma,
@@ -14,21 +15,39 @@ import {
   visibleLineCount,
   type BenefitOverrideEntry
 } from "./benefit-lines";
-import { toEngineCatalog, type CatalogRepository } from "./catalog.repository";
+import { prizeSignature, toEngineCatalog, type CatalogRepository } from "./catalog.repository";
 import { blockingReview, run } from "./engine";
-import {
-  ANSWER_LIMITS,
-  CONFIG_VERSION,
-  ENGINE_VERSION,
-  FREQ_BUCKETS,
-  TICKET_BUCKETS
-} from "./engine.config";
-import { classify, estimate } from "./engine";
-import type { Answers, EngineError, Program, TierCode } from "./engine.types";
+import { ANSWER_LIMITS, FREQ_BUCKETS, TICKET_BUCKETS, tierBenefitOf } from "./engine.config";
+import { classify, estimate, manualCandidates } from "./engine";
+import type {
+  Answers,
+  CatalogItem,
+  EngineError,
+  EngineResult,
+  Program,
+  TierCode
+} from "./engine.types";
 import { isEngineError } from "./engine.types";
+import { defaultGenerator, generatorOf, type Generator } from "./generator";
 import { placeMembersOnProgram } from "./runtime/placement";
+import { parsePerkValues, PERK_VALUE_KEYS, type PerkValues } from "./runtime/savings";
 import { recalibrationAdvice, type RecalibrationAdvice } from "./runtime/rules";
-import { swapReward, swapRewardToItem } from "./swap";
+import { checkSlotKind, isNewGenerator, refuseSlotEdit, refuseStructure } from "./tier-edits";
+import { pendingNotesFor } from "./tier-pending";
+import { runTierAlgorithm } from "./tier-generator";
+import {
+  rewardFor,
+  swapRecurring,
+  swapReward,
+  swapRewardToItem,
+  swapRewardToSpecial,
+  type PanelChoice,
+  type SpecialChoice,
+  type SwapResult
+} from "./swap";
+import { insertMilestone, removeMilestone } from "./ladder-edit";
+import { moveMilestone, setRecurringEvery } from "./threshold";
+import { applyTierRules, type TierRulesChange } from "./tier-rules";
 import { applyTexts, type TextEdits } from "./texts";
 
 /**
@@ -66,15 +85,69 @@ export interface OnboardingEstimates {
   limits: { ticket: { min: number; max: number }; visits: { min: number; max: number } };
   ticketBuckets: Array<{ id: string; label: string; value: number }>;
   freqBuckets: Array<{ id: string; label: string }>;
+  /**
+   * The engine a new draft would be made with: the live programme's if the clinic has one, otherwise
+   * the configured one. The questions screen asks the first-milestone question only for the new one.
+   */
+  generator: Generator;
   /** Rows the centre must categorise before a programme can be approved. */
   unclassified: Array<{ externalId: string; name: string }>;
+}
+
+export const ENGINE_CHANGE_REFUSAL =
+  "Este centro ya tiene un programa activo hecho con otro motor. Pasarlo al algoritmo nuevo, o volver al anterior, es un paso aparte que todavía no está disponible.";
+
+/** Which engine builds a draft or a preview, and how its first Bronce milestone is placed. */
+export interface DraftOptions {
+  /** Defaults to the configured generator, which is the old engine unless the setting says otherwise. */
+  generator?: Generator;
+  /** New generator only: 1 or 1.25 visits to the first milestone (1.25 when omitted). */
+  firstMilestoneVisits?: 1 | 1.25;
 }
 
 export class OnboardingService {
   constructor(
     private readonly prisma: PrismaClient,
-    private readonly catalog: CatalogRepository
+    private readonly catalog: CatalogRepository,
+    /** The generator a new programme gets when the caller does not say. Injected so a test can set it. */
+    private readonly defaultGeneratorFor: () => Generator = defaultGenerator,
+    /** Billing's say on a clinic's first programme. Absent when billing is off, which enforces nothing. */
+    private readonly billingGuard?: BillingGuard
   ) {}
+
+  private generate(
+    catalog: CatalogItem[],
+    answers: Answers,
+    options: DraftOptions,
+    generator: Generator
+  ): EngineResult {
+    return generator === "v2"
+      ? runTierAlgorithm(catalog, answers, { firstMilestoneVisits: options.firstMilestoneVisits })
+      : run(catalog, answers);
+  }
+
+  /**
+   * Which engine a draft is made with. With nothing asked, a clinic that has a live programme gets
+   * that programme's engine, and only a clinic with none gets the configured one: turning the setting
+   * on must not move a live programme to another engine the next time someone makes a draft. Asking
+   * for the other engine than the live programme's is a migration, which has its own step and is not
+   * available yet, so it is refused, except for a preview, which stores nothing.
+   */
+  private async generatorFor(
+    clinicId: string,
+    options: DraftOptions,
+    mayDiffer: boolean
+  ): Promise<Generator> {
+    const live = await this.active(clinicId);
+    const liveGenerator = live ? generatorOf(live.output as unknown as Program) : null;
+    const generator = options.generator ?? liveGenerator ?? this.defaultGeneratorFor();
+
+    if (liveGenerator && generator !== liveGenerator && !mayDiffer) {
+      throw new OnboardingError(ENGINE_CHANGE_REFUSAL, 409);
+    }
+
+    return generator;
+  }
 
   /**
    * What the catalogue implies, before any answer is given.
@@ -118,6 +191,7 @@ export class OnboardingService {
       },
       ticketBuckets: buckets.map((b) => ({ id: b.id, label: b.label, value: b.value })),
       freqBuckets: FREQ_BUCKETS.map((b) => ({ id: b.id, label: b.label })),
+      generator: await this.generatorFor(clinicId, {}, true),
       unclassified: classified
         .filter((i) => i.review)
         .map((i) => ({ externalId: i.id, name: i.name }))
@@ -131,7 +205,11 @@ export class OnboardingService {
    * reproduced: the engine reads prices and ids that the centre may edit the next day,
    * and "what exactly did this centre approve" has to stay answerable.
    */
-  async createDraft(clinicId: string, answers: Answers): Promise<OnboardingProgram> {
+  async createDraft(
+    clinicId: string,
+    answers: Answers,
+    options: DraftOptions = {}
+  ): Promise<OnboardingProgram> {
     const rows = await this.catalog.listForClinic(clinicId);
 
     if (!rows.length) {
@@ -141,7 +219,8 @@ export class OnboardingService {
     }
 
     const engineCatalog = toEngineCatalog(rows);
-    const result = run(engineCatalog, answers);
+    const generator = await this.generatorFor(clinicId, options, false);
+    const result = this.generate(engineCatalog, answers, options, generator);
 
     if (isEngineError(result)) {
       // The engine's refusals are written for the centre to read and act on, so they are
@@ -167,8 +246,10 @@ export class OnboardingService {
           clinicId,
           version: (latest?.version ?? 0) + 1,
           status: OnboardingProgramStatus.BORRADOR,
-          engineVersion: ENGINE_VERSION,
-          configVersion: CONFIG_VERSION,
+          // The programme's own tags: the old engine's constants for a 1.x programme, the new
+          // generator's for a 2.x one.
+          engineVersion: program.engineVersion,
+          configVersion: program.configVersion,
           answers: answers as unknown as object,
           // The engine's untouched output rides inside the stored output as the baseline of the
           // five-year comparison. Replaying the snapshot later cannot stand in for it: the engine
@@ -190,7 +271,7 @@ export class OnboardingService {
    * commits to one. Same engine, same catalogue read, same refusals — only the insert is
    * skipped, so what the preview shows is exactly what saving would store.
    */
-  async preview(clinicId: string, answers: Answers): Promise<Program> {
+  async preview(clinicId: string, answers: Answers, options: DraftOptions = {}): Promise<Program> {
     const rows = await this.catalog.listForClinic(clinicId);
 
     if (!rows.length) {
@@ -199,11 +280,101 @@ export class OnboardingService {
       );
     }
 
-    const result = run(toEngineCatalog(rows), answers);
+    const generator = await this.generatorFor(clinicId, options, true);
+    const result = this.generate(toEngineCatalog(rows), answers, options, generator);
 
     if (isEngineError(result)) throw new OnboardingError((result as EngineError).error);
 
     return result as Program;
+  }
+
+  /**
+   * Whether the clinic marks prizes in its catalogue, and whether its live programme was built
+   * with other answers than the catalogue holds now. A live programme is never changed by a
+   * catalogue edit; this only says "it is worth regenerating" so the admin can do it on purpose.
+   */
+  async prizeStatus(clinicId: string): Promise<{ usesPrize: boolean; liveOutdated: boolean }> {
+    const current = toEngineCatalog(await this.catalog.listForClinic(clinicId));
+    const live = await this.active(clinicId);
+
+    return {
+      usesPrize: current.some((item) => item.prize !== undefined),
+      liveOutdated:
+        live !== null &&
+        prizeSignature(current) !==
+          prizeSignature((live.catalogSnapshot ?? []) as unknown as CatalogItem[])
+    };
+  }
+
+  /** What the centre says each perk is worth to a member, in euros, for the savings total. */
+  async perkValues(clinicId: string): Promise<Record<string, number | null>> {
+    const clinic = await this.prisma.clinic.findUniqueOrThrow({
+      where: { id: clinicId },
+      select: { perkValues: true }
+    });
+    const stored = parsePerkValues(clinic.perkValues);
+
+    return Object.fromEntries(
+      PERK_VALUE_KEYS.map((key) => [key, stored[key] === undefined ? null : stored[key]! / 100])
+    );
+  }
+
+  /**
+   * Sets the value of the perks named, in euros; null or 0 clears one. Applies from the next
+   * redemption: what members already saved was written with its own amount and is not touched.
+   */
+  async setPerkValues(
+    clinicId: string,
+    edits: Partial<Record<(typeof PERK_VALUE_KEYS)[number], number | null | undefined>>
+  ): Promise<Record<string, number | null>> {
+    const clinic = await this.prisma.clinic.findUniqueOrThrow({
+      where: { id: clinicId },
+      select: { perkValues: true }
+    });
+    const next: PerkValues = parsePerkValues(clinic.perkValues);
+
+    for (const key of PERK_VALUE_KEYS) {
+      const euros = edits[key];
+
+      if (euros === undefined) continue;
+
+      const cents = euros === null ? 0 : Math.round(euros * 100);
+
+      if (cents > 0) next[key] = cents;
+      else delete next[key];
+    }
+
+    await this.prisma.clinic.update({
+      where: { id: clinicId },
+      data: { perkValues: Object.keys(next).length ? next : Prisma.DbNull }
+    });
+
+    return this.perkValues(clinicId);
+  }
+
+  /**
+   * A new draft from the live programme's own answers and today's catalogue, so a change to the
+   * Prize (Y/N) answers reaches the programme without the admin re-typing six answers. Only a
+   * draft: nothing members see changes until the admin publishes it.
+   */
+  async redraftFromLive(clinicId: string): Promise<OnboardingProgram> {
+    const live = await this.active(clinicId);
+
+    if (!live) {
+      throw new OnboardingError(
+        "El centro todavía no tiene un programa activo del que partir. Genera un borrador con las respuestas.",
+        409
+      );
+    }
+
+    // The live programme's own generator, never the configured one: redrafting must not silently
+    // move a programme to another engine. A programme with no tag is the old engine.
+    const output = live.output as unknown as Program;
+
+    return this.createDraft(clinicId, live.answers as unknown as Answers, {
+      generator: generatorOf(output),
+      firstMilestoneVisits: output.algorithm?.firstMilestoneVisits
+    });
   }
 
   /** The clinic's current draft, or null when it has none. */
@@ -251,6 +422,16 @@ export class OnboardingService {
       }
 
       const output = draft.output as unknown as Program;
+      const live = await tx.onboardingProgram.findFirst({
+        where: { clinicId, status: OnboardingProgramStatus.ACTIVO }
+      });
+
+      // A draft made by the other engine than the live programme's would replace it: that is a
+      // migration, not a publish.
+      if (live && generatorOf(live.output as unknown as Program) !== generatorOf(output)) {
+        throw new OnboardingError(ENGINE_CHANGE_REFUSAL, 409);
+      }
+
       // The cost note is information, not a defect: it never blocks (see `INFORMATIONAL_NOTES`).
       const review = blockingReview(Array.isArray(output?.review) ? output.review : []);
 
@@ -260,6 +441,22 @@ export class OnboardingService {
           409
         );
       }
+
+      // Checked on the programme itself, not only on the notes derived from it: a step with no gift
+      // chosen must never go live, whatever any edit did or did not do to the notes.
+      const undecided = generatorOf(output) === "v2" ? pendingNotesFor(output) : [];
+
+      if (undecided.length) {
+        throw new OnboardingError(
+          `El programa tiene pasos sin regalo elegido: ${undecided.join(" ")}`,
+          409
+        );
+      }
+
+      // Payment unlocks a clinic's FIRST programme; it does not publish by itself, so the team
+      // still reviews the programme. A clinic that already has a live one is only replacing it.
+      // Checked last, after the programme's own problems, so a refusal here means "ready, unpaid".
+      if (!live) await this.billingGuard?.assertCanPublishFirstProgramme(clinicId);
 
       const superseded = await tx.onboardingProgram.updateMany({
         where: { clinicId, status: OnboardingProgramStatus.ACTIVO },
@@ -409,6 +606,60 @@ export class OnboardingService {
   }
 
   /**
+   * Sets a tier's REAL rules on a draft: its multiplier, its cosmetics discount (in whole percent)
+   * and its birthday gift (a catalogue item, a free text with its price, or null for none). What
+   * is left out stays as it is. A gift is priced exactly as a ladder reward on "Cambiar" is.
+   */
+  async setTierRules(
+    clinicId: string,
+    programId: string,
+    tier: TierCode,
+    input: {
+      multiplier?: number;
+      discountPercent?: number;
+      birthday?: { itemId: string } | { kind: "libre"; name: string; priceEuro: number } | null;
+      freeText?: string[];
+    }
+  ): Promise<OnboardingProgram> {
+    return this.editDraftProgram(
+      clinicId,
+      programId,
+      "Solo se pueden editar los beneficios de un borrador. Genera un borrador nuevo para editar un programa activo.",
+      async (program, answers) => {
+        // The multipliers are what the algorithm's thresholds were built with. The admin screen sends
+        // the multiplier with every save, so only a CHANGED one is refused.
+        if (
+          input.multiplier !== undefined &&
+          isNewGenerator(program) &&
+          Math.abs(input.multiplier - tierBenefitOf(tier, program.tierRules).mult) > 1e-9
+        ) {
+          return refuseStructure(program)!;
+        }
+
+        let base = program;
+        let birthday: TierRulesChange["birthday"] = input.birthday === null ? null : undefined;
+
+        if (input.birthday) {
+          const ready = await this.forChoice(clinicId, program, answers, input.birthday);
+          const priced = rewardFor(ready.program, answers, input.birthday, ready.pool);
+
+          if (!priced.ok) return priced;
+
+          base = ready.program;
+          birthday = { o: priced.o, ...(priced.special ? { name: priced.special.name } : {}) };
+        }
+
+        return applyTierRules(base, tier, {
+          mult: input.multiplier,
+          discount: input.discountPercent === undefined ? undefined : input.discountPercent / 100,
+          birthday,
+          freeText: input.freeText
+        });
+      }
+    );
+  }
+
+  /**
    * Starts a new draft from a programme exactly as it stands, edits and all.
    *
    * `createDraft` re-runs the engine, which is right when the centre changes its answers and wrong
@@ -522,28 +773,175 @@ export class OnboardingService {
     clinicId: string,
     programId: string,
     milestone: number,
-    choice: { alternative: number } | { itemId: string }
+    choice: { alternative: number } | { itemId: string } | SpecialChoice
+  ): Promise<OnboardingProgram> {
+    return this.editDraftProgram(
+      clinicId,
+      programId,
+      "Solo se pueden cambiar los premios de un borrador. Genera un borrador nuevo para editar un programa activo.",
+      async (program, answers) => {
+        // A new-generator programme keeps each step what the algorithm made it: only the gift
+        // changes, within the step's kind.
+        const refusal = isNewGenerator(program) ? refuseSlotEdit(program, milestone, choice) : null;
+
+        if (refusal) return { ok: false, reason: refusal };
+
+        const result =
+          "alternative" in choice
+            ? swapReward(program, answers, milestone, choice.alternative)
+            : await this.applyChoice(clinicId, program, answers, milestone, choice);
+        const wrongKind =
+          result.ok && isNewGenerator(program) ? checkSlotKind(result.program, milestone) : null;
+
+        return wrongKind ? { ok: false, reason: wrongKind } : result;
+      }
+    );
+  }
+
+  /** Adds a reward to tier band `band` (1 to 4) at `realSpend` whole euros paid. Drafts only. */
+  async addMilestone(
+    clinicId: string,
+    programId: string,
+    band: number,
+    realSpend: number,
+    choice: { itemId: string } | SpecialChoice
+  ): Promise<OnboardingProgram> {
+    return this.editDraftProgram(
+      clinicId,
+      programId,
+      "Solo se pueden añadir premios a un borrador. Genera un borrador nuevo para editar un programa activo.",
+      async (program, answers) => {
+        const refusal = refuseStructure(program);
+
+        if (refusal) return refusal;
+
+        const slot = insertMilestone(program, band, realSpend);
+
+        if (!slot.ok) return slot;
+
+        return this.applyChoice(clinicId, slot.program, answers, slot.n, choice);
+      }
+    );
+  }
+
+  /** Removes a reward or perk from the ladder. Drafts only. */
+  async removeMilestone(
+    clinicId: string,
+    programId: string,
+    milestone: number
+  ): Promise<OnboardingProgram> {
+    return this.editDraftProgram(
+      clinicId,
+      programId,
+      "Solo se pueden quitar premios de un borrador. Genera un borrador nuevo para editar un programa activo.",
+      async (program) => refuseStructure(program) ?? removeMilestone(program, milestone)
+    );
+  }
+
+  /** Sets the reward that repeats after Diamante to one of the "Cambiar" panel's choices. Drafts only. */
+  async swapRecurringReward(
+    clinicId: string,
+    programId: string,
+    choice: PanelChoice
+  ): Promise<OnboardingProgram> {
+    return this.editDraftProgram(
+      clinicId,
+      programId,
+      "Solo se puede cambiar el premio de después de Diamante en un borrador. Genera un borrador nuevo para editar un programa activo.",
+      async (program, answers) => {
+        const ready = await this.forChoice(clinicId, program, answers, choice);
+
+        return swapRecurring(ready.program, answers, choice, ready.pool);
+      }
+    );
+  }
+
+  /** Puts one of the "Cambiar" panel's choices in a milestone's reward slot. */
+  private async applyChoice(
+    clinicId: string,
+    program: Program,
+    answers: Answers,
+    milestone: number,
+    choice: PanelChoice
+  ): Promise<SwapResult> {
+    const ready = await this.forChoice(clinicId, program, answers, choice);
+
+    return "itemId" in choice
+      ? swapRewardToItem(ready.program, answers, milestone, choice.itemId)
+      : swapRewardToSpecial(ready.program, answers, milestone, choice, ready.pool);
+  }
+
+  /**
+   * What a panel choice is priced from. An item is read from the catalogue as it is today (see
+   * `withCurrentRow`). A surprise may be anything the admin could hand-pick today (medical never),
+   * read from the catalogue as it is now rather than the draft's snapshot, as an item swap does.
+   */
+  private async forChoice(
+    clinicId: string,
+    program: Program,
+    answers: Answers,
+    choice: PanelChoice
+  ): Promise<{ program: Program; pool: ReturnType<typeof manualCandidates> }> {
+    if ("itemId" in choice) {
+      return { program: await this.withCurrentRow(clinicId, program, choice.itemId), pool: [] };
+    }
+
+    const pool =
+      choice.kind === "sorpresa"
+        ? manualCandidates(
+            classify(toEngineCatalog(await this.catalog.listForClinic(clinicId))),
+            answers
+          )
+        : [];
+
+    return { program, pool };
+  }
+
+  /** Moves the spend at which a reward, a perk or a tier step is reached (whole euros paid). Drafts only. */
+  async setMilestoneThreshold(
+    clinicId: string,
+    programId: string,
+    milestone: number,
+    realSpend: number
+  ): Promise<OnboardingProgram> {
+    return this.editDraftProgram(
+      clinicId,
+      programId,
+      "Solo se puede cambiar el gasto de un borrador. Genera un borrador nuevo para editar un programa activo.",
+      async (program) => refuseStructure(program) ?? moveMilestone(program, milestone, realSpend)
+    );
+  }
+
+  /** How often the reward after Diamante comes round, in whole euros paid. Drafts only. */
+  async setRecurringEvery(
+    clinicId: string,
+    programId: string,
+    realSpend: number
+  ): Promise<OnboardingProgram> {
+    return this.editDraftProgram(
+      clinicId,
+      programId,
+      "Solo se puede cambiar el gasto de un borrador. Genera un borrador nuevo para editar un programa activo.",
+      async (program) => refuseStructure(program) ?? setRecurringEvery(program, realSpend)
+    );
+  }
+
+  /**
+   * One edit of a DRAFT's programme: refused on any other status, refused with the edit's own
+   * reason, and written optimistically on the row's updatedAt, so two operators editing the same
+   * draft cannot silently erase each other's change.
+   */
+  private async editDraftProgram(
+    clinicId: string,
+    programId: string,
+    notDraft: string,
+    edit: (program: Program, answers: Answers) => Promise<SwapResult>
   ): Promise<OnboardingProgram> {
     const row = await this.getProgram(clinicId, programId);
 
-    if (row.status !== OnboardingProgramStatus.BORRADOR) {
-      throw new OnboardingError(
-        "Solo se pueden cambiar los premios de un borrador. Genera un borrador nuevo para editar un programa activo.",
-        409
-      );
-    }
+    if (row.status !== OnboardingProgramStatus.BORRADOR) throw new OnboardingError(notDraft, 409);
 
-    const program = row.output as unknown as Program;
-    const answers = row.answers as unknown as Answers;
-    const result =
-      "itemId" in choice
-        ? swapRewardToItem(
-            await this.withCurrentRow(clinicId, program, choice.itemId),
-            answers,
-            milestone,
-            choice.itemId
-          )
-        : swapReward(program, answers, milestone, choice.alternative);
+    const result = await edit(row.output as unknown as Program, row.answers as unknown as Answers);
 
     if (!result.ok) throw new OnboardingError(result.reason, 409);
 
@@ -623,13 +1021,18 @@ export class OnboardingService {
     const daysOfData = Math.floor((Date.now() - live.publishedAt.getTime()) / 86_400_000);
 
     const payments = await this.prisma.paidVisit.aggregate({
-      where: { clinicId, kind: VisitKind.PAYMENT, occurredAt: { gte: live.publishedAt } },
+      where: {
+        clinicId,
+        kind: VisitKind.PAYMENT,
+        voidedAt: null,
+        occurredAt: { gte: live.publishedAt }
+      },
       _avg: { amountCents: true },
       _count: { _all: true }
     });
     const members = await this.prisma.paidVisit.groupBy({
       by: ["memberId"],
-      where: { clinicId, occurredAt: { gte: live.publishedAt } }
+      where: { clinicId, voidedAt: null, occurredAt: { gte: live.publishedAt } }
     });
 
     const used = { ticket: output.est.ticket, visitsPerYear: output.est.visits };

@@ -71,7 +71,8 @@ const buildApp = (
     "/api/v1",
     createPointsRouter({
       points,
-      clinicOfMember: async (memberId) => (memberId === MEMBER ? CLINIC : null),
+      clinicOfMember: async (memberId) =>
+        memberId === MEMBER ? { id: CLINIC, isSandbox: false } : null,
       ...(programmeCentre === undefined ? {} : { usesProgram: async () => programmeCentre })
     })
   );

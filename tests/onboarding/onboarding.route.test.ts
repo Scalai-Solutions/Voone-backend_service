@@ -2,6 +2,13 @@ import { PointsTransactionKind, PrismaClient, type Clinic } from "@prisma/client
 import express, { type Express } from "express";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+// Settings of the original programme: this suite is not about the tuned ladder (tuning.test.ts is).
+vi.mock("../../src/modules/onboarding/engine.config", async (importOriginal) => {
+  const { referenceTuningMock } = await import("./reference-tuning");
+
+  return referenceTuningMock(importOriginal as never);
+});
+
 import { errorHandler } from "../../src/common/middleware/error-handler";
 import { PrismaCatalogRepository } from "../../src/modules/onboarding/catalog.repository";
 import type { CatalogItem, Program } from "../../src/modules/onboarding/engine.types";
@@ -118,6 +125,7 @@ const fixtureItems = (catalogFixture as CatalogItem[]).map((i) => ({
 const admin = (suffix: string) => `/admin/clinics/${clinic.id}/onboarding${suffix}`;
 
 const wipe = async (): Promise<void> => {
+  await db.memberSaving.deleteMany({ where: { clinicId: clinic.id } });
   await db.memberReward.deleteMany({ where: { clinicId: clinic.id } });
   await db.referral.deleteMany({ where: { clinicId: clinic.id } });
   await db.paidVisit.deleteMany({ where: { clinicId: clinic.id } });
@@ -245,7 +253,8 @@ describe("the catalogue", () => {
         "name",
         "needsReview",
         "position",
-        "priceEuro"
+        "priceEuro",
+        "prize"
       ].sort()
     );
   });
@@ -825,13 +834,14 @@ describe("a centre's own staff", () => {
       data: { clinicId: clinic.id, referrerId: referrer.id, referredId: m.id }
     });
 
+    // A referred client's first visit is not doubled: the reception screen has nothing to announce.
     expect((await call("GET", `${path}/rewards`)).body.doublePoints).toEqual({
-      applies: true,
-      reason: "referral",
+      applies: false,
+      reason: null,
       until: null
     });
 
-    // The slider's flag is accepted, ignored while the double applies, and the visit is not refused.
+    // So the slider's extra counts, as it does for anyone with no double waiting.
     const visit = await call("POST", `${path}/visits`, {
       kind: "PAYMENT",
       lines: [{ amountEuro: 20 }],
@@ -843,11 +853,10 @@ describe("a centre's own staff", () => {
     expect(visit.status).toBe(200);
     expect(visit.body).toMatchObject({
       progress: 40,
-      doubled: true,
-      doubleReason: "referral",
-      bonusPoints: 0
+      doubled: false,
+      doubleReason: null,
+      bonusPoints: 200
     });
-    expect((await call("GET", `${path}/rewards`)).body.doublePoints.applies).toBe(false);
   });
 
   it("rejects a slider multiplier that is not one the slider offers", async () => {
@@ -864,10 +873,11 @@ describe("a centre's own staff", () => {
     expect(r.status).toBe(422);
   });
 
-  it("refuses a redemption with no visit named, and a repeat, with the reason", async () => {
+  it("redeems with no visit named, and refuses a repeat with the reason", async () => {
     await goLive();
     const m = await newMember();
-    const visit = await call("POST", `/clinics/${SLUG}/members/${m.id}/visits`, {
+
+    await call("POST", `/clinics/${SLUG}/members/${m.id}/visits`, {
       kind: "PAYMENT",
       lines: [{ amountEuro: 65 }],
       idempotencyKey: "route-redeem-2"
@@ -878,10 +888,10 @@ describe("a centre's own staff", () => {
 
     const noVisit = await call("POST", path, {});
 
-    expect(noVisit.status).toBe(422);
+    expect(noVisit.status, JSON.stringify(noVisit.body)).toBe(200);
+    expect(noVisit.body.status).toBe("canjeado");
 
-    await call("POST", path, { visitId: visit.body.visitId });
-    const again = await call("POST", path, { visitId: visit.body.visitId });
+    const again = await call("POST", path, {});
 
     expect(again.status).toBe(409);
     expect(again.body.message).toBe("Este premio ya se canjeó.");
@@ -937,7 +947,7 @@ describe("adding points by hand, at a clinic on a programme", () => {
       "/api/v1",
       createPointsRouter({
         points: fake,
-        clinicOfMember: async () => clinic.id,
+        clinicOfMember: async () => ({ id: clinic.id, isSandbox: false }),
         ...(usesProgram === undefined ? {} : { usesProgram: async () => usesProgram })
       })
     );
@@ -1149,10 +1159,10 @@ describe("benefits the centre writes for a tier (founders' E2E item 27)", () => 
 
     expect((await call("PUT", benefitsPath(id, "oro"), { benefits: [" "] })).status).toBe(422);
     expect(
-      (await call("PUT", benefitsPath(id, "oro"), { benefits: ["x".repeat(81)] })).status
+      (await call("PUT", benefitsPath(id, "oro"), { benefits: ["x".repeat(121)] })).status
     ).toBe(422);
     expect(
-      (await call("PUT", benefitsPath(id, "oro"), { benefits: Array(7).fill("a") })).status
+      (await call("PUT", benefitsPath(id, "oro"), { benefits: Array(11).fill("a") })).status
     ).toBe(422);
     expect((await call("PUT", benefitsPath(id, "mitico"), { benefits: ["a"] })).status).toBe(422);
   });

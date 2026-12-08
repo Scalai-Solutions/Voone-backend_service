@@ -22,6 +22,7 @@ const build = (options: { staffKey?: string; failClosed: boolean }) => {
       flag: {} as ChangeFlagService,
       findClinic: async () => ({ id: "c" }),
       clinicExists: async () => true,
+      assertNotSandbox: async () => undefined,
       ...options
     })
   );

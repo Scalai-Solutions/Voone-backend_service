@@ -37,6 +37,9 @@ export const cardButtonSchema = z.object({
 
 export const CARD_EXTRA_BUTTONS_MAX = 5;
 
+/** How many movements the card lists: enough to read at a glance, short enough for one field. */
+export const CARD_HISTORY_MAX = 5;
+
 export const cardTemplateSchema = z.object({
   programName: z.string().min(1).max(48),
   backgroundColor: hexColorSchema,
@@ -47,7 +50,15 @@ export const cardTemplateSchema = z.object({
   appointmentUrl: z.string().url().max(2048).optional(),
   appLinkText: z.string().min(1).max(30).optional(),
   appLinkDescription: z.string().min(1).max(120).optional(),
+  // The clinic's own buttons only. Its phone and email are `contact`, kept apart because the pass
+  // places them after the messages rather than among the buttons.
   extraButtons: z.array(cardButtonSchema).max(CARD_EXTRA_BUTTONS_MAX).optional(),
+  contact: z
+    .object({ call: cardButtonSchema.optional(), message: cardButtonSchema.optional() })
+    .optional(),
+  // The clinic's public rewards catalogue (its club page). Only a clinic with a live programme has
+  // one, so a card never links to a page that would say it does not exist.
+  catalogueUrl: z.string().url().max(2048).optional(),
   pointsLabel: z.string().min(1).max(32),
   tierLabel: z.string().min(1).max(32),
   benefitsText: z.string().min(1).max(CARD_TEXT_MAX_LENGTH).optional(),
@@ -130,6 +141,17 @@ export const loyaltyCardSchema = z
       .optional(),
 
     /**
+     * What the programme has saved this member, from Member.savingsCents. Absent until the first
+     * saving: a card never shows a zero.
+     */
+    savings: z
+      .object({
+        cents: z.number().int().positive(),
+        currency: z.string().regex(/^[A-Z]{3}$/, "must be an ISO 4217 currency code")
+      })
+      .optional(),
+
+    /**
      * The clinic's latest message to this member, already formatted for display. Only the
      * Apple card renders it (Google has its own message API and ignores this).
      */
@@ -156,15 +178,33 @@ export const loyaltyCardSchema = z
 
     /**
      * A x2 waiting for the member's next visit, for a clinic on a programme: a double-points perk
-     * (`until` is its stored expiry) or a referred member who has not paid yet (no end date). It
-     * comes from the same decision the visit credit takes, so the card never promises what the
-     * credit will not do. Absent when nothing is waiting.
+     * (`until` is its stored expiry). It comes from the same decision the visit credit takes, so
+     * the card never promises what the credit will not do. Absent when nothing is waiting.
      */
     boost: z
       .object({
-        kind: z.enum(["perk", "referral"]),
+        kind: z.literal("perk"),
         until: z.string().datetime().optional()
       })
+      .optional(),
+
+    /**
+     * The member's latest points movements, newest first (`CARD_HISTORY_MAX` at most), with the
+     * points as the member reads them (already in the card's unit). Rendered on the back of the
+     * Apple pass and as a details module on Google. `name` is what reception recorded for a visit
+     * (the treatment or the bono); everything else is worded from `kind`, never from a staff note.
+     */
+    history: z
+      .array(
+        z.object({
+          at: z.string().datetime(),
+          kind: z.enum(["visit", "referral", "gift", "adjustment", "redeem", "expiry"]),
+          name: z.string().min(1).max(60).optional(),
+          // Zero for a visit that earns nothing (medicine), listed so the client sees it recorded.
+          points: z.number().int()
+        })
+      )
+      .max(CARD_HISTORY_MAX)
       .optional(),
 
     /**

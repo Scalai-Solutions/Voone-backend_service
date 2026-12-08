@@ -33,7 +33,7 @@ const keyFor = (memberId: string): string => `backfill:pre-ledger:${memberId}`;
 
 const main = async (): Promise<void> => {
   const members = await prisma.member.findMany({
-    where: { erasedAt: null },
+    where: { erasedAt: null, clinic: { isSandbox: false } },
     select: {
       id: true,
       name: true,

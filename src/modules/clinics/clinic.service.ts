@@ -27,13 +27,37 @@ export interface PublicClinic {
 
 const clinicPublicKeySchema = z.union([z.string().uuid(), clinicSlugSchema]);
 
+/** Which column a key addresses: new posters carry the UUID, older links the slug. */
+const clinicWhere = (key: string): { id: string } | { slug: string } | null => {
+  const parsed = clinicPublicKeySchema.safeParse(key);
+
+  if (!parsed.success) return null;
+
+  return parsed.data.includes("-") && z.string().uuid().safeParse(parsed.data).success
+    ? { id: parsed.data }
+    : { slug: parsed.data };
+};
+
+const findClinicByKey = async (
+  db: PrismaClient,
+  key: string
+): Promise<ClinicWithTemplate | null> => {
+  const where = clinicWhere(key);
+
+  // Validating first keeps junk out of the query entirely.
+  if (!where) return null;
+
+  return db.clinic.findUnique({ where, include: { template: true } });
+};
+
 /**
- * Resolves the public key from a QR poster, or throws a 404.
+ * Resolves the public key from a QR poster, or throws a 404. PUBLIC callers only: the sign-up
+ * page, the club page and the public sign-up itself.
  *
  * New QR posters carry the opaque clinic UUID, while older links may still carry the
- * human slug. A malformed key, an unseeded key and an inactive clinic are all the same
- * 404: the response must not confirm that a clinic ever existed. Validating first also
- * keeps junk out of the query entirely.
+ * human slug. A malformed key, an unseeded key, an inactive clinic and a sandbox twin are all
+ * the same 404: the response must not confirm that a clinic ever existed, and a twin is never
+ * public, even if something marks it active.
  *
  * The template is included rather than fetched separately because every caller needs it —
  * the page for its branding, the sign-up for the privacy notice version.
@@ -42,27 +66,49 @@ export const findClinicBySlug = async (
   db: PrismaClient,
   publicKey: string
 ): Promise<ClinicWithTemplate> => {
-  const parsed = clinicPublicKeySchema.safeParse(publicKey);
+  const clinic = await findClinicByKey(db, publicKey);
 
-  if (!parsed.success) {
-    throw new ClinicNotFoundError(publicKey);
-  }
-
-  const where =
-    parsed.data.includes("-") && z.string().uuid().safeParse(parsed.data).success
-      ? { id: parsed.data }
-      : { slug: parsed.data };
-
-  const clinic = await db.clinic.findUnique({
-    where,
-    include: { template: true }
-  });
-
-  if (!clinic || !clinic.isActive) {
+  if (!clinic || !clinic.isActive || clinic.isSandbox) {
     throw new ClinicNotFoundError(publicKey);
   }
 
   return clinic;
+};
+
+/**
+ * The staff routes' resolver: the same keys and the same 404, except that a sandbox twin
+ * resolves whether or not it is active (a twin is inactive by design, so the public resolver
+ * and the dispatcher never see it). A real clinic that is inactive is still refused.
+ *
+ * Resolving a twin here is safe only because the sandbox scope middleware runs first and has
+ * already refused any request that is not a sandbox session of that twin.
+ */
+export const findClinicForStaff = async (
+  db: PrismaClient,
+  key: string
+): Promise<ClinicWithTemplate> => {
+  const clinic = await findClinicByKey(db, key);
+
+  if (!clinic || (!clinic.isActive && !clinic.isSandbox)) {
+    throw new ClinicNotFoundError(key);
+  }
+
+  return clinic;
+};
+
+/** What the scope check needs about the clinic a key addresses, or null for an unknown key. */
+export const findClinicScope = async (
+  db: PrismaClient,
+  key: string
+): Promise<{ id: string; isActive: boolean; isSandbox: boolean } | null> => {
+  const where = clinicWhere(key);
+
+  if (!where) return null;
+
+  return db.clinic.findUnique({
+    where,
+    select: { id: true, isActive: true, isSandbox: true }
+  });
 };
 
 /**

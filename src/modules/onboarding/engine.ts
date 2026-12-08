@@ -1,3 +1,4 @@
+import type { SlotKind } from "./tier-algorithm-slots";
 import {
   CATEGORIES,
   CONFIG_VERSION,
@@ -14,7 +15,8 @@ import {
   TICKET_BUCKETS,
   TIERS,
   TIER_BENEFITS,
-  TIME_CATS
+  TIME_CATS,
+  tierBenefitOf
 } from "./engine.config";
 import { buildOptions, byDistanceTo, floorTo, ids, median, r1, rha, roundTo } from "./engine.math";
 import type {
@@ -29,6 +31,8 @@ import type {
   Ladder,
   LadderSegment,
   Milestone,
+  Perk,
+  PerkKind,
   Program,
   ReferralStep,
   RewardOption,
@@ -55,10 +59,10 @@ import type {
  * kept, because reward selection depends on it.
  */
 
-const eurText = (v: number): string => `${Math.round(v).toLocaleString("es-ES")} €`;
+export const eurText = (v: number): string => `${Math.round(v).toLocaleString("es-ES")} €`;
 
 /** Formats a number the way the Spanish copy does, with a comma for the decimal point. */
-const esNum = (v: number): string => String(v).replace(".", ",");
+export const esNum = (v: number): string => String(v).replace(".", ",");
 
 /* ---------------------------------------------------------------- step 1: classify */
 
@@ -68,21 +72,30 @@ const esNum = (v: number): string => String(v).replace(".", ",");
  * Order matters and is not arbitrary: a category the centre set always wins, because the
  * centre knows its own price list better than a keyword table does.
  */
-export const classify = (items: CatalogItem[]): ClassifiedItem[] =>
-  items.map((it) => {
-    if (it.cat && CATEGORIES[it.cat]) return { ...it, cat: it.cat, src: it.src ?? "centro" };
-    if (it.product) return { ...it, cat: "COS" as CategoryCode, src: "producto" };
+export const classify = (items: CatalogItem[]): ClassifiedItem[] => {
+  // The centre's "Prize (Y/N)" column. As soon as any row answers, the answers decide: a row not
+  // marked Y is never a prize. A catalogue with no answers at all keeps the engine's own rules.
+  const prizeAnswered = items.some((it) => it.prize !== undefined && it.prize !== null);
+
+  return items.map((it) => {
+    const off = prizeAnswered && it.prize !== true ? { prizeOff: true } : {};
+
+    if (it.cat && CATEGORIES[it.cat])
+      return { ...it, ...off, cat: it.cat, src: it.src ?? "centro" };
+    if (it.product) return { ...it, ...off, cat: "COS" as CategoryCode, src: "producto" };
 
     const name = (it.name || "").toLowerCase();
 
     for (const [code, words] of KEYWORDS) {
-      if (words.some((w) => name.includes(w))) return { ...it, cat: code, src: "palabra clave" };
+      if (words.some((w) => name.includes(w)))
+        return { ...it, ...off, cat: code, src: "palabra clave" };
     }
 
     // Parked in DIA so downstream code always has a category, but flagged: DIA earns no
     // points and is never a reward, so an unclassified row cannot quietly become one.
-    return { ...it, cat: "DIA" as CategoryCode, src: "sin clasificar", review: true };
+    return { ...it, ...off, cat: "DIA" as CategoryCode, src: "sin clasificar", review: true };
   });
+};
 
 /* ----------------------------------------------------------------- step 2: estimate */
 
@@ -167,6 +180,20 @@ export const estimate = (items: ClassifiedItem[], ans: Answers): Estimates | { e
 /* ------------------------------------------------------------------- step 3: ladder */
 
 /**
+ * How a stretch's budget splits across its rewards, as weights that add up to the number of
+ * rewards so the stretch always spends exactly its budget. The objective's weights are written
+ * for three rewards; two keep the first and last, so the spread between the smallest and the
+ * largest is the same.
+ */
+const rewardWeights = (pos: number[], count: number): number[] => {
+  if (count === pos.length) return pos;
+
+  if (count === 2) return [pos[0], pos[pos.length - 1]];
+
+  throw new Error(`No reward weights for ${count} rewards`);
+};
+
+/**
  * Lay out the four tier-to-tier segments and the milestones inside them.
  *
  * Segment lengths grow geometrically so each tier costs meaningfully more than the last;
@@ -241,10 +268,11 @@ export const buildLadder = (est: Estimates, ans: Answers, useFloor: boolean): La
   }
 
   const ms: Milestone[] = [];
-  const NP = P.premiosPerTramo;
   const counts: number[] = [];
 
   for (const t of tramos) {
+    const NP = t.i === 1 ? P.premiosFirstTramo : P.premiosPerTramo;
+    const weights = rewardWeights(obj.pos, NP);
     // Real visits, not progress euros: a Diamante euro is worth 1.3 progress euros, so a
     // high tier reaches its threshold in fewer actual visits.
     const realVisits = (t.gap * est.visits) / TIER_BENEFITS[TIERS[t.i - 1]].mult;
@@ -267,7 +295,7 @@ export const buildLadder = (est: Estimates, ans: Answers, useFloor: boolean): La
       const th = roundTo(A * (t.start + (t.gap * j) / (tot + 1)), P.round);
 
       if (rewardPos.has(j)) {
-        const cb = (t.budget / NP) * obj.pos[jp];
+        const cb = (t.budget / NP) * weights[jp];
         jp += 1;
         ms.push({
           n: ms.length + 1,
@@ -341,7 +369,7 @@ export const candidates = (items: ClassifiedItem[], ans: Answers): Candidate[] =
   const occ = OCCUPANCY[ans?.occupancy] ?? OCCUPANCY.o2;
 
   return items
-    .filter((i) => CATEGORIES[i.cat]?.reward && i.price > 0)
+    .filter((i) => CATEGORIES[i.cat]?.reward && i.price > 0 && !i.prizeOff)
     .map((i) => toCandidate(i, occ));
 };
 
@@ -353,10 +381,12 @@ export const candidates = (items: ClassifiedItem[], ans: Answers): Candidate[] =
  * such a row in DIA, which is otherwise allowed, so `review` must be checked first); and only
  * then the legal block on medical items.
  */
-export type ManualRefusal = "price" | "category" | "medical";
+export type ManualRefusal = "price" | "prize" | "category" | "medical";
 
 export const manualRefusal = (item: ClassifiedItem): ManualRefusal | null => {
   if (!(item.price > 0)) return "price";
+  // The centre said which rows are prizes, and this is not one of them.
+  if (item.prizeOff) return "prize";
   if (item.review || !CATEGORIES[item.cat]) return "category";
   if (!CATEGORIES[item.cat].manualReward) return "medical";
 
@@ -398,23 +428,25 @@ interface BeamState {
   key: string;
 }
 
-/**
- * Pick the whole ladder at once, by beam search.
- *
- * Not greedy, and that is the point: choosing the best fit for each milestone in turn
- * burns the good items early and leaves nothing that can still be worth strictly more
- * later, so the chain dead-ends. The beam keeps 400 partial ladders alive instead.
- */
-export const chooseRewards = (
-  ms: Milestone[],
-  cands: Candidate[],
-  rx: Relaxation
-): ChosenReward[] | null => {
-  const rewards = ms.filter((m) => m.type === "premio");
+/** A rule that narrows what a milestone may be given, on top of the engine's own. */
+export type CandidateFilter = (m: Milestone, c: Candidate) => boolean;
 
-  const sets = rewards.map((m) => {
+/**
+ * The reward options each milestone may be given, within its cost and value caps and closest to its
+ * value target first. An optional `filter` narrows the candidates a milestone sees; without one this
+ * is exactly what the engine has always done.
+ */
+const optionSetsFor = (
+  rewards: Milestone[],
+  cands: Candidate[],
+  rx: Relaxation,
+  filter?: CandidateFilter
+): RewardOption[][] =>
+  rewards.map((m) => {
     const all = buildOptions(
-      cands.filter((c) => rx.earlyAll || !m.early || CATEGORIES[c.cat].early),
+      cands.filter(
+        (c) => (rx.earlyAll || !m.early || CATEGORIES[c.cat].early) && (!filter || filter(m, c))
+      ),
       Boolean(rx.triple) && !m.early
     ).filter((o) => o.cost <= m.cb * (1 + rx.tol) + 1e-9 && o.value <= rx.capMult * m.V + 1e-9);
 
@@ -425,6 +457,30 @@ export const chooseRewards = (
     return all.slice(0, rx.triple ? 160 : 220);
   });
 
+/**
+ * Pick the whole ladder at once, by beam search.
+ *
+ * Not greedy, and that is the point: choosing the best fit for each milestone in turn
+ * burns the good items early and leaves nothing that can still be worth strictly more
+ * later, so the chain dead-ends. The beam keeps 400 partial ladders alive instead.
+ */
+export const chooseRewards = (
+  ms: Milestone[],
+  cands: Candidate[],
+  rx: Relaxation,
+  filter?: CandidateFilter
+): ChosenReward[] | null => {
+  const rewards = ms.filter((m) => m.type === "premio");
+
+  return searchLadder(rewards, optionSetsFor(rewards, cands, rx, filter), rx);
+};
+
+/** The beam search over a chain of reward milestones and the options each of them may be given. */
+const searchLadder = (
+  rewards: Milestone[],
+  sets: RewardOption[][],
+  rx: Relaxation
+): ChosenReward[] | null => {
   const inChain = (st: BeamState, id: string): boolean => {
     for (let x: BeamState | null = st; x && x.o; x = x.parent) {
       if (x.o.items.some((it) => it.id === id)) return true;
@@ -501,7 +557,144 @@ export const chooseRewards = (
   });
 };
 
+/** What a reward slot of this kind may be given: products for a retail slot, treatments for the rest. */
+export const slotAccepts = (kind: SlotKind, c: Candidate): boolean =>
+  kind === "premio-retail"
+    ? c.cat === "COS"
+    : kind === "premio-treatment"
+      ? c.cat !== "COS"
+      : false;
+
+/**
+ * Choose the catalogue item for each reward slot of a ladder whose slots have a kind (the tier
+ * algorithm's), with the same budgeted search as `chooseRewards`: a retail slot only sees products,
+ * a treatment slot only treatments.
+ *
+ * A slot nobody has decided (`pending`), and a slot with nothing in its category that fits its
+ * budget, is left out of the search and returned in `pending` rather than failing the whole ladder:
+ * the clinic chooses those by hand, and a programme with one left cannot be published. Null only when
+ * the slots that do have options cannot be ordered under this relaxation, which is the caller's cue
+ * to try a looser one, as `run` does.
+ *
+ * Medical items never get here: `cands` comes from `candidates()`, which excludes them.
+ */
+export const chooseTypedRewards = (
+  ms: Milestone[],
+  cands: Candidate[],
+  rx: Relaxation,
+  kindOf: (m: Milestone) => SlotKind
+): { chosen: ChosenReward[]; pending: Milestone[] } | null => {
+  const pending: Milestone[] = [];
+  const chain: Milestone[] = [];
+  const sets: RewardOption[][] = [];
+
+  for (const m of ms.filter((x) => x.type === "premio")) {
+    const kind = kindOf(m);
+    const options =
+      kind === "premio-retail" || kind === "premio-treatment"
+        ? optionSetsFor([m], cands, rx, (_m, c) => slotAccepts(kind, c))[0]
+        : [];
+
+    if (options.length === 0) {
+      pending.push(m);
+      continue;
+    }
+
+    chain.push(m);
+    sets.push(options);
+  }
+
+  const chosen = searchLadder(chain, sets, rx);
+
+  return chosen ? { chosen, pending } : null;
+};
+
 /* -------------------------------------------------------------------- step 6: perks */
+
+/** The double-points perk's words, shared with a reward the admin turns into double points. */
+export const DOUBLE_PERK_TEXT = {
+  name: "Puntos dobles en tu próxima visita",
+  desc: "La siguiente visita de pago suma el doble de progreso."
+} as const;
+
+/** What a double-points perk is reckoned to cost the centre: the investment share of a ticket. */
+export const doublePerkCost = (inv: number, ticket: number): number => inv * ticket;
+
+/**
+ * What a perk is made from: the clinic's diagnosis rows, its pool of cheap items for a surprise, and
+ * the figures their costs are reckoned from. Gathered once and shared, so the engine's own placement
+ * and the tier algorithm's build each perk from the same definition.
+ */
+export interface PerkSources {
+  dias: ClassifiedItem[];
+  pool: Candidate[];
+  poolCost: number;
+  inv: number;
+  ticket: number;
+}
+
+export const perkSourcesFor = (
+  cls: ClassifiedItem[],
+  cands: Candidate[],
+  est: Estimates,
+  inv: number
+): PerkSources => {
+  const ticket = est.ticket;
+  const dias = cls
+    .filter((i) => i.cat === "DIA" && !i.review && !i.prizeOff)
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
+  const pool = cands
+    .filter(
+      (c) =>
+        (c.cat === "COS" || c.cat === "PRE" || c.cost / c.value <= P.surpriseRatio + 1e-9) &&
+        c.cost <= P.surpriseMaxCost * ticket
+    )
+    .sort((a, b) => a.cost - b.cost || (a.id < b.id ? -1 : 1));
+  const poolCost = pool.length ? pool.reduce((s, c) => s + c.cost, 0) / pool.length : 0;
+
+  return { dias, pool, poolCost, inv, ticket };
+};
+
+/**
+ * One perk of `kind`. `occurrence` picks which diagnosis row a free diagnosis uses, rotating
+ * through them when a programme has more than one.
+ */
+export const buildPerk = (kind: PerkKind, src: PerkSources, occurrence = 0): Perk => {
+  if (kind === "diag") {
+    const it = src.dias[occurrence % src.dias.length];
+
+    return {
+      kind: "diag",
+      name: `${it.name} gratis`,
+      desc: "Valoración gratuita, que además abre la puerta a recomendar un tratamiento nuevo.",
+      cost: 0
+    };
+  }
+
+  if (kind === "doble") {
+    return { kind: "doble", ...DOUBLE_PERK_TEXT, cost: doublePerkCost(src.inv, src.ticket) };
+  }
+
+  if (kind === "mejora") {
+    return {
+      kind: "mejora",
+      name: "Mejora de tu tratamiento o 10 minutos extra",
+      desc: "Un extra dentro de la sesión que ya ha pagado, a elección del centro.",
+      cost: P.perkUpgradeCost * src.ticket
+    };
+  }
+
+  return {
+    kind: "sorpresa",
+    name: "Premio sorpresa",
+    desc: `Un detalle sencillo que elige el centro: ${src.pool
+      .slice(0, 5)
+      .map((c) => c.name)
+      .join(", ")}.`,
+    cost: src.poolCost,
+    pool: src.pool
+  };
+};
 
 /** Fill the non-reward milestones, in a fixed order so two runs agree. */
 export const choosePerks = (
@@ -511,23 +704,13 @@ export const choosePerks = (
   est: Estimates,
   inv: number
 ): { kinds: string[]; pool: Candidate[]; dias: ClassifiedItem[] } => {
-  const T = est.ticket;
-  const dias = cls
-    .filter((i) => i.cat === "DIA" && !i.review)
-    .sort((a, b) => (a.id < b.id ? -1 : 1));
-  const pool = cands
-    .filter(
-      (c) =>
-        (c.cat === "COS" || c.cat === "PRE" || c.cost / c.value <= P.surpriseRatio + 1e-9) &&
-        c.cost <= P.surpriseMaxCost * T
-    )
-    .sort((a, b) => a.cost - b.cost || (a.id < b.id ? -1 : 1));
+  const src = perkSourcesFor(cls, cands, est, inv);
+  const { dias, pool } = src;
 
   const kinds = (dias.length ? ["diag"] : []).concat(
     ["doble", "mejora"],
     pool.length ? ["sorpresa"] : []
   );
-  const poolCost = pool.length ? pool.reduce((s, c) => s + c.cost, 0) / pool.length : 0;
   const rotation = ["mejora"].concat(pool.length ? ["sorpresa"] : []);
 
   let rotated = 0;
@@ -535,39 +718,10 @@ export const choosePerks = (
 
   const assign = (m: Milestone, kind: string): void => {
     if (kind === "diag") {
-      const it = dias[diaIndex % dias.length];
+      m.perk = buildPerk("diag", src, diaIndex);
       diaIndex += 1;
-      m.perk = {
-        kind: "diag",
-        name: `${it.name} gratis`,
-        desc: "Valoración gratuita, que además abre la puerta a recomendar un tratamiento nuevo.",
-        cost: 0
-      };
-    } else if (kind === "doble") {
-      m.perk = {
-        kind: "doble",
-        name: "Puntos dobles en tu próxima visita",
-        desc: "La siguiente visita de pago suma el doble de progreso.",
-        cost: inv * T
-      };
-    } else if (kind === "mejora") {
-      m.perk = {
-        kind: "mejora",
-        name: "Mejora de tu tratamiento o 10 minutos extra",
-        desc: "Un extra dentro de la sesión que ya ha pagado, a elección del centro.",
-        cost: P.perkUpgradeCost * T
-      };
     } else {
-      m.perk = {
-        kind: "sorpresa",
-        name: "Premio sorpresa",
-        desc: `Un detalle sencillo que elige el centro: ${pool
-          .slice(0, 5)
-          .map((c) => c.name)
-          .join(", ")}.`,
-        cost: poolCost,
-        pool
-      };
+      m.perk = buildPerk(kind as PerkKind, src);
     }
   };
 
@@ -701,7 +855,7 @@ export const chooseReferral = (
  * note for the centre; `sin_aviso` steps bend a number without changing what the
  * programme looks like.
  */
-const relaxationSteps = (candidateCount: number): Array<[string, Relaxation]> => [
+export const relaxationSteps = (candidateCount: number): Array<[string, Relaxation]> => [
   ["ninguna", { capMult: P.cap, earlyAll: false, nonStrict: false, tol: P.tol }],
   ["sin_aviso", { capMult: P.cap, earlyAll: false, nonStrict: false, tol: 0.3 }],
   ["sin_aviso", { capMult: P.cap, earlyAll: false, nonStrict: false, tol: 0.5 }],
@@ -757,7 +911,11 @@ export type BronceOrdering =
   /** Best first, the rest descending, because the document's order would repeat a gift. */
   | "best-first-descending"
   /** Best first was impossible without repeating a gift, so the beam's order was kept. */
-  | "kept-to-avoid-repeat";
+  | "kept-to-avoid-repeat"
+  /** Best first, and a gift repeats next to it, because the centre prefers the best reward to lead. */
+  | "best-first-with-repeat"
+  /** Best first, and the second Bronce reward was swapped for an alternative that repeats nothing. */
+  | "best-first-swapped";
 
 const sharesItem = (a: RewardOption, b: RewardOption): boolean =>
   ids(a).some((id) => ids(b).includes(id));
@@ -784,7 +942,10 @@ const hasConsecutiveRepeat = (sequence: RewardOption[]): boolean =>
  * mistake, whereas an unusual Bronce order is invisible. Rewards travel with their
  * alternatives, which were computed against their neighbours' values.
  */
-export const orderBronce = (chosen: ChosenReward[]): BronceOrdering => {
+export const orderBronce = (
+  chosen: ChosenReward[],
+  lead: typeof P.bronceLead = P.bronceLead
+): BronceOrdering => {
   const segment = chosen.filter((c) => c.m.tramo === 1);
   const following = chosen.find((c) => c.m.tramo > 1);
 
@@ -818,7 +979,85 @@ export const orderBronce = (chosen: ChosenReward[]): BronceOrdering => {
     return name;
   }
 
+  if (lead === "swap-or-repeat") {
+    // Keep the best first and take the repeat out by swapping a later Bronce reward for one of
+    // its own alternatives: one that clashes with no neighbour and is still no better than the
+    // reward that leads. Of those, the one that costs the centre no more (or the least more), and
+    // then the most valuable, so the swap never pushes a programme over its cost ceiling.
+    const order = attempts[0][1];
+    const leading = order[0].o.value;
+    const tail = following ? [following.o] : [];
+    const fits: Array<{ slot: number; alt: RewardOption; dearer: number }> = [];
+
+    order.forEach((slot, i) => {
+      if (i === 0) return;
+
+      for (const alt of slot.alts) {
+        if (alt.value > leading) continue;
+
+        const options = order.map((s, j) => (j === i ? alt : s.o));
+
+        if (hasConsecutiveRepeat([...options, ...tail])) continue;
+
+        fits.push({ slot: i, alt, dearer: Math.max(0, alt.cost - slot.o.cost) });
+      }
+    });
+
+    fits.sort((x, y) => x.dearer - y.dearer || y.alt.value - x.alt.value);
+
+    if (fits[0]) {
+      const { slot, alt } = fits[0];
+
+      segment.forEach((c, i) => {
+        c.o = i === slot ? alt : order[i].o;
+        c.alts =
+          i === slot
+            ? [order[i].o, ...order[i].alts.filter((other) => other !== alt)]
+            : order[i].alts;
+      });
+
+      return "best-first-swapped";
+    }
+  }
+
+  if (lead !== "keep-order") {
+    // The first attempt, repeat and all: the best reward leads and the centre has said that
+    // matters more than a gift appearing twice running.
+    segment.forEach((c, i) => {
+      c.o = attempts[0][1][i].o;
+      c.alts = attempts[0][1][i].alts;
+    });
+
+    return "best-first-with-repeat";
+  }
+
   return "kept-to-avoid-repeat";
+};
+
+/**
+ * What a client has actually paid at each milestone, by its `n`.
+ *
+ * Progress euros are not spent euros: a tier multiplier means a Diamante client reaches the same
+ * threshold having paid less. Each step from the milestone before is divided by the multiplier of
+ * the tier it is earned in (the milestone's own segment). Shared by the engine and by an edit of a
+ * threshold, so both compute the same number.
+ */
+export const realThresholds = (
+  ms: readonly Milestone[],
+  rules?: Program["tierRules"]
+): Record<number, number> => {
+  const realTh: Record<number, number> = {};
+  let real = 0;
+  let prevProgress = 0;
+
+  for (const m of ms) {
+    const mult = tierBenefitOf(TIERS[m.tramo - 1], rules).mult;
+    real += (m.th - prevProgress) / mult;
+    prevProgress = m.th;
+    realTh[m.n] = real;
+  }
+
+  return realTh;
 };
 
 /* ----------------------------------------------------------------- guarantees and review */
@@ -837,12 +1076,21 @@ export const COST_REVIEW_NOTE =
   "El coste de los premios supera en más de un 50% la inversión elegida. Sube la inversión o añade regalos más baratos.";
 
 /**
- * Review notes that are told to the admin but never stop a programme going live. A dearer reward
- * is a legitimate choice once the admin can see what it does to the five-year result; every other
- * note is a defect Voone has judged and keeps blocking. Matched by exact text, and also true of
- * programmes stored before this existed, whose `review` already carries the note.
+ * The note raised when the catalogue cannot give rewards that rise from one milestone to the next.
+ * Told to the admin, never blocking: the admin can change any reward by hand, and a ladder that
+ * does not rise is a choice the centre may make.
  */
-export const INFORMATIONAL_NOTES: readonly string[] = [COST_REVIEW_NOTE];
+export const ORDER_REVIEW_NOTE =
+  "Con este catálogo los premios no pueden ir de menor a mayor. Añade tratamientos o productos de más valor.";
+
+/**
+ * Review notes that are told to the admin but never stop a programme going live. A dearer reward
+ * is a legitimate choice once the admin can see what it does to the five-year result, and so is a
+ * ladder whose rewards do not rise; every other note is a defect Voone has judged and keeps
+ * blocking. Matched by exact text, and also true of programmes stored before this existed, whose
+ * `review` already carries the note.
+ */
+export const INFORMATIONAL_NOTES: readonly string[] = [COST_REVIEW_NOTE, ORDER_REVIEW_NOTE];
 
 /** The review notes that block publishing. */
 export const blockingReview = (review: readonly string[]): string[] =>
@@ -904,6 +1152,25 @@ export const buildGuarantees = (
 
 /* ------------------------------------------------------------------------------ run */
 
+/**
+ * The referral ladder of a programme: what a recommendation earns, scaled to what a new client
+ * spends in their first year and to the objective and agenda answers. Shared by both generators.
+ */
+export const chooseReferralFor = (
+  cands: Candidate[],
+  est: Estimates,
+  ans: Answers
+): ReferralStep[] => {
+  const newYear = P.repeatShare * est.A + (1 - P.repeatShare) * P.occVisits * est.ticket;
+
+  return chooseReferral(
+    cands,
+    est,
+    OBJECTIVES[ans.objective].ref * (OCCUPANCY[ans.occupancy] ?? OCCUPANCY.o2).ref,
+    newYear
+  );
+};
+
 export const run = (items: CatalogItem[], ans: Answers): EngineResult => {
   const cls = classify(items);
   const est = estimate(cls, ans);
@@ -942,7 +1209,9 @@ export const run = (items: CatalogItem[], ans: Answers): EngineResult => {
     };
   }
 
-  const bronce = orderBronce(chosen);
+  // What Bronce looked like before it was reordered, so a swap that costs too much can be undone.
+  const beforeBronce = chosen.map((c) => ({ o: c.o, alts: c.alts }));
+  let bronce = orderBronce(chosen);
 
   const rec = chooseRecurring(est.A, chosen[chosen.length - 1].o.value, lad.inv, cands);
   const gifts = chooseTierGifts(cands, est.ticket);
@@ -950,32 +1219,27 @@ export const run = (items: CatalogItem[], ans: Answers): EngineResult => {
   const perkList = lad.ms.filter((m) => m.type === "ventaja");
   const perkCost = perkList.reduce((s, m) => s + (m.perk?.cost ?? 0), 0);
 
-  // Progress euros are not spent euros: a tier multiplier means a Diamante client reaches
-  // the same threshold having paid less. realTh is what each milestone actually costs.
-  const realTh: Record<number, number> = {};
-  let real = 0;
-  let prevProgress = 0;
+  const realTh = realThresholds(lad.ms);
 
-  for (const m of lad.ms) {
-    const mult = TIER_BENEFITS[TIERS[m.tramo - 1]].mult;
-    real += (m.th - prevProgress) / mult;
-    prevProgress = m.th;
-    realTh[m.n] = real;
-  }
-
-  const totalCost = chosen.reduce((s, c) => s + c.o.cost, 0) + perkCost;
+  let totalCost = chosen.reduce((s, c) => s + c.o.cost, 0) + perkCost;
   const diamondReal = realTh[lad.last.n];
-  const costPct = totalCost / diamondReal;
+  let costPct = totalCost / diamondReal;
+
+  // A swap that keeps the best Bronce reward first but pushes the programme over its cost ceiling
+  // is worse than the repeat it avoided, which costs nothing: undo it and let the repeat stand.
+  if (bronce === "best-first-swapped" && costPct > lad.inv * 1.5) {
+    chosen.forEach((c, i) => {
+      c.o = beforeBronce[i].o;
+      c.alts = beforeBronce[i].alts;
+    });
+    bronce = orderBronce(chosen, "repeat");
+    totalCost = chosen.reduce((s, c) => s + c.o.cost, 0) + perkCost;
+    costPct = totalCost / diamondReal;
+  }
   const yearsD = diamondReal / est.A;
 
-  const newYear = P.repeatShare * est.A + (1 - P.repeatShare) * P.occVisits * est.ticket;
-  const refLad = chooseReferral(
-    cands,
-    est,
-    OBJECTIVES[ans.objective].ref * (OCCUPANCY[ans.occupancy] ?? OCCUPANCY.o2).ref,
-    newYear
-  );
-  const welcome = Math.round((lad.ms[0].th * 0.5) / 5) * 5;
+  const refLad = chooseReferralFor(cands, est, ans);
+  const welcome = P.welcomeProgress;
 
   const rx = used.rx;
   const adapt: string[] = [];
@@ -985,6 +1249,18 @@ export const run = (items: CatalogItem[], ans: Answers): EngineResult => {
     // guarantee below will read false and the centre should know why.
     adapt.push(
       "En Bronce el mejor premio no va el primero, porque así se repetiría un regalo en dos hitos seguidos."
+    );
+  }
+
+  if (bronce === "best-first-swapped") {
+    adapt.push(
+      "En Bronce el mejor premio va el primero; para no repetir un regalo en dos hitos seguidos, el segundo premio de Bronce es una alternativa equivalente."
+    );
+  }
+
+  if (bronce === "best-first-with-repeat") {
+    adapt.push(
+      "En Bronce el mejor premio va el primero, aunque así se repite un regalo en dos hitos seguidos."
     );
   }
 
@@ -1048,9 +1324,7 @@ export const run = (items: CatalogItem[], ans: Answers): EngineResult => {
       `Con tus respuestas, una clienta gastaría ${eurText(est.A)} al año, pero tus precios y tratamientos apuntan a unos ${eurText(est.AEst)}. Comprueba el ticket y la frecuencia.`
     );
   } else if (rx.anyOrder) {
-    review.push(
-      "Con este catálogo los premios no pueden ir de menor a mayor. Añade tratamientos o productos de más valor."
-    );
+    review.push(ORDER_REVIEW_NOTE);
   }
 
   if (costPct > lad.inv * 1.5) review.push(COST_REVIEW_NOTE);

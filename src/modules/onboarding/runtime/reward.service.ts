@@ -3,16 +3,21 @@ import { MemberRewardKind, type MemberReward, type PrismaClient } from "@prisma/
 import { POST_CHANGE_SYNC_DELAY_MS } from "../../../wallet/engine/wallet-sync.queue";
 import { OnboardingError } from "../onboarding.service";
 import { publicDouble, pendingDouble, type DoublePoints } from "./double-points";
-import { checkRedemption, isDoublePointsPerk, isInSurprisePool } from "./rules";
+import {
+  checkRedemption,
+  isDoublePointsPerk,
+  isInSurprisePool,
+  REDEMPTION_REFUSALS,
+  sameClinicDay
+} from "./rules";
+import { giftSaving, parsePerkValues, recordSaving } from "./savings";
 
 /**
  * Listing and redeeming the rewards a member has been issued.
  *
- * Redemption is the rule the guide is most insistent about: it needs "a visit that includes a
- * payment or the consumption of a prepaid session", and "the backend must validate this; it is
- * not a staff convention". So a redemption is made AGAINST a PaidVisit, and the question of
- * whether that is allowed is answered by checkRedemption from rows the database holds — never
- * by a flag the caller asserts.
+ * A reward can be redeemed at any time before it expires; a paid visit is no longer required
+ * (checkRedemption explains why). When reception redeems during a visit recorded today, the
+ * redemption is linked to it (`redeemedVisitId`); otherwise it stands on its own.
  */
 
 export interface RedeemInput {
@@ -20,7 +25,7 @@ export interface RedeemInput {
   /** When given, the reward must belong to this member: the URL says whose it is. */
   memberId?: string;
   rewardId: string;
-  /** The payment or package session this redemption happens in. */
+  /** The payment or package session this redemption happens in, if any. Optional. */
   visitId?: string;
   redeemedBy?: string;
   /** For a surprise: the pool item the centre chose. */
@@ -169,9 +174,15 @@ export class RewardService {
 
     const visit = input.visitId
       ? await this.prisma.paidVisit.findFirst({
-          where: { id: input.visitId, clinicId: input.clinicId }
+          where: { id: input.visitId, clinicId: input.clinicId, voidedAt: null }
         })
       : null;
+
+    // A visit named but not found at this centre is not this client's: refuse rather than
+    // quietly redeem without it.
+    if (input.visitId && !visit) {
+      throw new OnboardingError(REDEMPTION_REFUSALS.visita_ajena, 409);
+    }
 
     const verdict = checkRedemption({
       reward: {
@@ -191,14 +202,42 @@ export class RewardService {
     // The guard in the WHERE clause is what makes this safe under a race: two receptionists
     // redeeming the same reward at once both pass the check above, and exactly one update
     // matches a row that is still unredeemed.
-    const updated = await this.prisma.memberReward.updateMany({
-      where: { id: reward.id, redeemedAt: null },
-      data: {
-        redeemedAt: now,
-        redeemedVisitId: visit!.id,
-        redeemedBy: input.redeemedBy,
-        surpriseItem: isSurprise ? input.surpriseItem : null
+    //
+    // What the gift saved the member is written in the same transaction, only once this update has
+    // won: a redemption that lost the race must not count, and one that counts must not be lost.
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const result = await tx.memberReward.updateMany({
+        where: { id: reward.id, redeemedAt: null },
+        data: {
+          redeemedAt: now,
+          // Linked only to a visit from today: a visit id kept by an old browser tab must not
+          // make a redemption look as if it happened on another day.
+          redeemedVisitId: visit && sameClinicDay(visit.occurredAt, now) ? visit.id : null,
+          redeemedBy: input.redeemedBy,
+          surpriseItem: isSurprise ? input.surpriseItem : null
+        }
+      });
+
+      if (result.count === 0) return result;
+
+      const clinic = await tx.clinic.findUnique({
+        where: { id: reward.clinicId },
+        select: { perkValues: true }
+      });
+      const saving = giftSaving(reward.kind, reward.detail, parsePerkValues(clinic?.perkValues));
+
+      if (saving) {
+        await recordSaving(tx, {
+          clinicId: reward.clinicId,
+          memberId: reward.memberId,
+          kind: saving.kind,
+          cents: saving.cents,
+          sourceKey: `reward:${reward.id}`,
+          createdBy: input.redeemedBy
+        });
       }
+
+      return result;
     });
 
     if (updated.count === 0) throw new OnboardingError("Este premio ya se canjeó.", 409);
