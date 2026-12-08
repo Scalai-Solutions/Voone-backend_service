@@ -2,7 +2,11 @@ import { AutomationEvent } from "@prisma/client";
 import { z } from "zod";
 
 import { memberSexSchema } from "../members/membership.schema";
+import { reviewRatingPage } from "./automations/catalog";
 import { MANUAL_VARIABLES, unknownVariables } from "./template";
+
+const RATING_EVERY_VISITS = reviewRatingPage().everyVisits;
+const RATING_EVERY_VISITS_MESSAGE = `Elige un número de visitas entre ${RATING_EVERY_VISITS.min} y ${RATING_EVERY_VISITS.max}`;
 
 const httpsUrl = z
   .string()
@@ -79,6 +83,11 @@ export const notificationListQuerySchema = z.object({
   cursor: z.string().trim().min(1).optional()
 });
 
+/** The Opiniones list's paging: the id of the last row already shown. */
+export const reviewFeedbackListQuerySchema = z.object({
+  cursor: z.string().uuid().optional()
+});
+
 const automationPatchSchema = z
   .object({
     enabled: z.boolean(),
@@ -107,6 +116,14 @@ export const notificationSettingsPatchSchema = z
     notifyOnCredit: z.enum(["NEVER", "MILESTONE_AND_TIER", "ALWAYS"]),
     marketingEnabled: z.boolean(),
     googleReviewUrl: httpsUrl.max(500).nullable(),
+    /** The opt-in rating page of the review request; its rules are checked on save. */
+    ratingPageEnabled: z.boolean(),
+    ratingEveryVisits: z
+      .number()
+      .int()
+      .min(RATING_EVERY_VISITS.min, RATING_EVERY_VISITS_MESSAGE)
+      .max(RATING_EVERY_VISITS.max, RATING_EVERY_VISITS_MESSAGE),
+    googleFormUrl: httpsUrl.max(500).nullable(),
     automations: z.partialRecord(z.enum(AutomationEvent), automationPatchSchema)
   })
   .partial()

@@ -34,7 +34,8 @@ import { AutomationSettingsService } from "./automations/automation-settings.ser
 import { AutomationDispatchService } from "./automations/dispatch.service";
 import { TierUpgradeNotifier, tierMessageKey } from "./automations/tier-upgrade";
 import { objectHasUsers } from "../../wallet/providers/google/objectService";
-import { ReviewRequestNotifier } from "./automations/triggers/review-request.trigger";
+import { ReviewRequestModeNotifier } from "./automations/triggers/rating-page.trigger";
+import { ReviewFeedbackService } from "../review-feedback/review-feedback.service";
 import { NotificationQuotaService } from "./quota.service";
 import { linkifyForGoogle, personalise, usesMemberName } from "./template";
 import { CLINIC_TIME_ZONE } from "../../common/utils/zoned-month";
@@ -138,8 +139,12 @@ export class NotificationService {
   readonly automationSender: AutomationDispatchService;
   private readonly automationSettings: AutomationSettingsService;
   private readonly tierUpgrades: TierUpgradeNotifier;
-  /** EVT-005, sent when a visit is recorded (wired to VisitService in the routes). */
-  readonly reviewRequests: ReviewRequestNotifier;
+  /**
+   * EVT-005, sent when a visit is recorded (wired to VisitService in the routes): the original
+   * request, or the rating page for a clinic that switched it on.
+   */
+  readonly reviewRequests: ReviewRequestModeNotifier;
+  private readonly reviewFeedback: ReviewFeedbackService;
 
   constructor(
     private readonly prisma: PrismaClient,
@@ -154,7 +159,8 @@ export class NotificationService {
     this.automationSender = new AutomationDispatchService(prisma, jobs);
     this.automationSettings = new AutomationSettingsService(prisma);
     this.tierUpgrades = new TierUpgradeNotifier(prisma, this.automationSender);
-    this.reviewRequests = new ReviewRequestNotifier(prisma, this.automationSender);
+    this.reviewRequests = new ReviewRequestModeNotifier(prisma, this.automationSender);
+    this.reviewFeedback = new ReviewFeedbackService(prisma);
   }
 
   async broadcast(
@@ -1073,6 +1079,23 @@ export class NotificationService {
       items: notifications.slice(0, PAGE_SIZE),
       nextCursor: notifications.length > PAGE_SIZE ? notifications[PAGE_SIZE].id : null
     };
+  }
+
+  /**
+   * What came back from the review request's rating page, newest first (the clinic's Opiniones
+   * page). Same guard as the notification history: the clinic's own staff with Comunicaciones.
+   */
+  async listReviewFeedback(clinicId: string, actor: NotificationActor, cursor?: string) {
+    this.assertReader(actor, clinicId);
+
+    return this.reviewFeedback.listRated(clinicId, cursor);
+  }
+
+  /** Whether the dashboard shows Opiniones. Same guard as the list; never writes. */
+  async reviewFeedbackStatus(clinicId: string, actor: NotificationActor) {
+    this.assertReader(actor, clinicId);
+
+    return this.reviewFeedback.status(clinicId);
   }
 
   async get(notificationId: string, actor: NotificationActor) {

@@ -125,6 +125,10 @@ export const RUNTIME_DECISIONS = {
    * A public review must never earn progress, a reward or any benefit, and the product must not
    * ask only satisfied clients — both are against Google's policy.
    *
+   * The review request's opt-in rating page (/opina, see automations/triggers/rating-page.trigger)
+   * keeps to this: every member is asked, and 1-3 stars, which go on to the clinic's own form,
+   * still get a visible link to leave a Google review.
+   *
    * There is deliberately no code path for this to be implemented in: progress can only come
    * from a PaidVisit, and no source of one is a review. If a private satisfaction survey is
    * ever rewarded, that is a different feature with its own source, and the guide's open

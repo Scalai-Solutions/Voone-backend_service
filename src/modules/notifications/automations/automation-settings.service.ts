@@ -6,11 +6,16 @@ import {
   type PrismaClient
 } from "@prisma/client";
 
+import { config } from "../../../config/env";
+import { CARD_MESSAGE_MAX_LENGTH } from "../../../wallet/engine/card-message";
+import { feedbackLink, newFeedbackToken } from "../../review-feedback/review-feedback";
 import { NotificationValidationError } from "../notification.errors";
 import type { NotificationSettingsPatch } from "../notifications.schema";
-import { unknownVariables } from "../template";
+import { renderTemplate, templateVariables, unknownVariables } from "../template";
 import {
   AUTOMATION_CATALOG,
+  FEEDBACK_LINK_VARIABLE,
+  allowedVariables,
   automationDefinition,
   isValidTiming,
   resolveTiming,
@@ -33,6 +38,12 @@ export interface ClinicNotificationSettingsView {
   notifyOnCredit: ClinicNotificationSettings["notifyOnCredit"];
   marketingEnabled: boolean;
   googleReviewUrl: string | null;
+  /** Review requests link to the rating page instead of straight to Google. Off by default. */
+  ratingPageEnabled: boolean;
+  /** With the rating page on, ask after every this-many visits until the member rates. */
+  ratingEveryVisits: number;
+  /** The clinic's own form that 1-3 star ratings are sent on to. */
+  googleFormUrl: string | null;
   automations: AutomationSettingsMap;
   /** Flat birthday and bonoReminder fields, kept so a client from before the automation catalog
    *  still reads and renders the settings. New clients use `automations`. */
@@ -86,6 +97,9 @@ export const toSettingsView = (
     notifyOnCredit: settings.notifyOnCredit,
     marketingEnabled: settings.marketingEnabled,
     googleReviewUrl: settings.googleReviewUrl,
+    ratingPageEnabled: settings.ratingPageEnabled,
+    ratingEveryVisits: settings.ratingEveryVisits,
+    googleFormUrl: settings.googleFormUrl,
     automations,
     birthdayEnabled: automations.BIRTHDAY.enabled,
     birthdayHeader: automations.BIRTHDAY.header,
@@ -134,8 +148,12 @@ export class AutomationSettingsService {
         timing: { ...previous.timing, ...checkedTiming(definition, timing ?? {}) }
       };
 
+      // `merged` already holds this patch's clinic fields, so switching the rating page on and
+      // using its {feedback_link} in the same request is accepted.
+      const allowed = allowedVariables(definition, merged.ratingPageEnabled);
+
       for (const field of ["header", "body"] as const) {
-        const unknown = unknownVariables(next[field], definition.variables);
+        const unknown = unknownVariables(next[field], allowed);
 
         if (unknown.length > 0) {
           throw new NotificationValidationError(
@@ -160,11 +178,21 @@ export class AutomationSettingsService {
       }
     }
 
+    // Only a save that touches the rating page or the review copy is held to its rules, so an
+    // unrelated save (the marketing switch, another event's copy) is never refused over them.
+    if (touchesRatingPage(patch)) await this.checkRatingPage(clinicId, merged);
+
+    const switchedOn = merged.ratingPageEnabled && !current.ratingPageEnabled;
+    const clinicWrites = {
+      ...stripUndefined(clinicFields),
+      ...(switchedOn ? { ratingPageEnabledAt: new Date() } : {})
+    };
+
     await this.prisma.$transaction([
       this.prisma.clinicNotificationSettings.upsert({
         where: { clinicId },
-        create: { clinicId, ...stripUndefined(clinicFields) },
-        update: stripUndefined(clinicFields)
+        create: { clinicId, ...clinicWrites },
+        update: clinicWrites
       }),
       ...Object.keys(automations ?? {}).map((event) => {
         const value = merged.automations[event as AutomationEvent];
@@ -188,6 +216,60 @@ export class AutomationSettingsService {
     return this.get(clinicId);
   }
 
+  /**
+   * The rating page's rules, checked on the merged result like `requires`, so no order of
+   * partial saves can leave a clinic sending a message without its link. A clinic that never
+   * switches the page on never meets them: until now {feedback_link} was refused, so no saved
+   * copy holds it.
+   */
+  private async checkRatingPage(
+    clinicId: string,
+    merged: ClinicNotificationSettingsView
+  ): Promise<void> {
+    const { label } = automationDefinition(AutomationEvent.REVIEW_REQUEST);
+    const review = merged.automations.REVIEW_REQUEST;
+    const inBody = templateVariables(review.body).includes(FEEDBACK_LINK_VARIABLE);
+    const inHeader = templateVariables(review.header).includes(FEEDBACK_LINK_VARIABLE);
+
+    if (!merged.ratingPageEnabled) {
+      if (inBody || inHeader) {
+        throw new NotificationValidationError(
+          `${label}: {${FEEDBACK_LINK_VARIABLE}} solo funciona con la página de valoración activada`
+        );
+      }
+
+      return;
+    }
+
+    if (!merged.googleFormUrl) {
+      throw new NotificationValidationError(
+        `${label}: completa el enlace del formulario para usar la página de valoración`
+      );
+    }
+    if (!inBody) {
+      throw new NotificationValidationError(
+        `${label}: el mensaje debe incluir {${FEEDBACK_LINK_VARIABLE}} para enviar la página de valoración`
+      );
+    }
+
+    const clinic = await this.prisma.clinic.findUnique({
+      where: { id: clinicId },
+      select: { name: true }
+    });
+    const overflow = appleOverflow(review, {
+      first_name: SAMPLE_FIRST_NAME,
+      clinic_name: clinic?.name ?? "",
+      google_maps_link: merged.googleReviewUrl ?? "",
+      [FEEDBACK_LINK_VARIABLE]: feedbackLink(config.FRONTEND_URL, newFeedbackToken())
+    });
+
+    if (overflow > 0) {
+      throw new NotificationValidationError(
+        `${label}: acorta el mensaje unos ${overflow} caracteres para que el enlace se vea entero en Apple Wallet`
+      );
+    }
+  }
+
   private settingsRow(clinicId: string) {
     return this.prisma.clinicNotificationSettings.upsert({
       where: { clinicId },
@@ -196,6 +278,38 @@ export class AutomationSettingsService {
     });
   }
 }
+
+/**
+ * Whether a save changes anything the rating page's rules look at. The Google link is one: the
+ * copy can carry it, so a longer link can push the rating link past Apple's cap.
+ */
+const touchesRatingPage = (patch: NotificationSettingsPatch): boolean =>
+  patch.ratingPageEnabled !== undefined ||
+  patch.googleReviewUrl !== undefined ||
+  patch.ratingEveryVisits !== undefined ||
+  patch.googleFormUrl !== undefined ||
+  patch.automations?.REVIEW_REQUEST !== undefined;
+
+/**
+ * A first name longer than nearly any (only the first word of the name is used), to measure the
+ * message before anyone receives it.
+ */
+const SAMPLE_FIRST_NAME = "x".repeat(15);
+
+/** The longest date Apple's card line can start with. */
+const SAMPLE_CARD_DATE = "30 sep";
+
+/**
+ * How many characters the longest likely Apple line ("<date> · <header>: <body>", see
+ * wallet/engine/card-message.ts) runs past the card's cap. The rating link ends the body, so a
+ * cut there would leave an iPhone customer without it.
+ */
+const appleOverflow = (
+  copy: { header: string; body: string },
+  values: Record<string, string>
+): number =>
+  `${SAMPLE_CARD_DATE} · ${renderTemplate(copy.header, values)}: ${renderTemplate(copy.body, values)}`
+    .length - CARD_MESSAGE_MAX_LENGTH;
 
 /** The sent thresholds, refused if the event does not have the field or the value is out of range. */
 const checkedTiming = (

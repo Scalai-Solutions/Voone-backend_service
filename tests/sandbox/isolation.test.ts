@@ -765,6 +765,7 @@ const CLINIC_TABLES = [
   "clinicAudience",
   "changeRequest",
   "clinicBilling",
+  "reviewFeedback",
   "billingInvite"
 ] as const;
 const MEMBER_TABLES = [
