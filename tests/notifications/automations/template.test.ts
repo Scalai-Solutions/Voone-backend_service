@@ -1,6 +1,12 @@
+import { AutomationEvent } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 
-import { AUTOMATION_CATALOG } from "../../../src/modules/notifications/automations/catalog";
+import {
+  AUTOMATION_CATALOG,
+  allowedVariables,
+  automationDefinition,
+  reviewRatingPage
+} from "../../../src/modules/notifications/automations/catalog";
 import {
   firstName,
   linkifyForGoogle,
@@ -72,6 +78,39 @@ describe("the automation catalog", () => {
   it("switches off by default the events that need a clinic value", () => {
     for (const definition of AUTOMATION_CATALOG.filter((entry) => entry.requires)) {
       expect(definition.defaults.enabled).toBe(false);
+    }
+  });
+});
+
+describe("the review request's rating page in the catalog", () => {
+  const review = automationDefinition(AutomationEvent.REVIEW_REQUEST);
+  const page = reviewRatingPage();
+
+  it("keeps the original request's copy, variables and threshold for clinics without it", () => {
+    // Served verbatim to frontends from before the page, and read live by clinics with no row.
+    expect(review.variables).toEqual(["first_name", "clinic_name", "google_maps_link"]);
+    expect(review.defaults.body).toContain("{google_maps_link}");
+    expect(review.timing?.map((field) => field.key)).toEqual(["minVisits"]);
+  });
+
+  it("has copy that sends the link, uses only the page's variables and fits the limits", () => {
+    expect(page.body).toContain("{feedback_link}");
+    expect(unknownVariables(page.body, allowedVariables(review, true))).toEqual([]);
+    expect(page.body.length).toBeLessThanOrEqual(500);
+  });
+
+  it("defaults to a visit count inside its own range", () => {
+    expect(page.everyVisits.default).toBeGreaterThanOrEqual(page.everyVisits.min);
+    expect(page.everyVisits.default).toBeLessThanOrEqual(page.everyVisits.max);
+  });
+
+  it("offers {feedback_link} only to the review request, and only with the page on", () => {
+    expect(allowedVariables(review, false)).not.toContain("feedback_link");
+    expect(allowedVariables(review, true)).toContain("feedback_link");
+
+    for (const definition of AUTOMATION_CATALOG.filter((entry) => entry !== review)) {
+      expect(definition.ratingPage).toBeUndefined();
+      expect(allowedVariables(definition, true)).not.toContain("feedback_link");
     }
   });
 });

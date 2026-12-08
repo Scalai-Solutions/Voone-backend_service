@@ -10,7 +10,26 @@ export type TemplateVariable =
   | "referral_reward"
   | "birthday_gift"
   | "new_tier"
-  | "benefits_summary";
+  | "benefits_summary"
+  | "feedback_link";
+
+/** The member's own link to the rating page; filled per send, only while the page is on. */
+export const FEEDBACK_LINK_VARIABLE = "feedback_link" satisfies TemplateVariable;
+
+/**
+ * The opt-in rating page of the review request. Kept apart from the event's `variables`,
+ * `timing` and `defaults` on purpose: those are what every clinic reads today (the frontend
+ * renders them, and a clinic with no saved row sends `defaults` live), so the page adds to them
+ * only for a clinic that switches it on.
+ */
+export interface RatingPageDefinition {
+  /** The body a clinic switches to with the page on; the header stays the clinic's own. */
+  body: string;
+  /** Variables the copy may use only while the page is on. */
+  variables: readonly TemplateVariable[];
+  /** "Ask after every this-many visits" (ClinicNotificationSettings.ratingEveryVisits). */
+  everyVisits: { label: string; unit: string; min: number; max: number; default: number };
+}
 
 /** A timing threshold a clinic can tune per automation. */
 export type TimingKey = "inactiveDays" | "minVisits" | "activeDays";
@@ -45,6 +64,8 @@ export interface AutomationDefinition {
   timing?: readonly TimingField[];
   /** Default copy and switch for a clinic that has never edited this automation. */
   defaults: { enabled: boolean; header: string; body: string; notify: boolean };
+  /** REVIEW_REQUEST only: the opt-in rating page (see RatingPageDefinition). */
+  ratingPage?: RatingPageDefinition;
 }
 
 /**
@@ -114,6 +135,17 @@ export const AUTOMATION_CATALOG: readonly AutomationDefinition[] = [
       header: "¿Qué tal tu experiencia en {clinic_name}? ⭐",
       body: "¡Hola {first_name}! Gracias por confiar de nuevo en nosotros. Tu opinión es fundamental para seguir mejorando. ¿Nos dejarías una valoración de 5 estrellas en Google? {google_maps_link}",
       notify: true
+    },
+    ratingPage: {
+      body: "¡Hola {first_name}! Gracias por confiar en nosotros. Nos encantaría conocer tu opinión sobre tu última visita. Solo te llevará unos segundos {feedback_link}",
+      variables: [FEEDBACK_LINK_VARIABLE],
+      everyVisits: {
+        label: "Enviar cada",
+        unit: "visitas",
+        min: 1,
+        max: 20,
+        default: 3
+      }
     }
   },
   {
@@ -166,6 +198,24 @@ export const automationDefinition = (event: AutomationEvent): AutomationDefiniti
   if (!definition) throw new Error(`Unknown automation event ${event}`);
 
   return definition;
+};
+
+/** The variables an event's copy may use: its own, plus the rating page's while that is on. */
+export const allowedVariables = (
+  definition: AutomationDefinition,
+  ratingPageEnabled: boolean
+): readonly TemplateVariable[] =>
+  ratingPageEnabled && definition.ratingPage
+    ? [...definition.variables, ...definition.ratingPage.variables]
+    : definition.variables;
+
+/** The review request's rating page, which the catalog always declares. */
+export const reviewRatingPage = (): RatingPageDefinition => {
+  const page = automationDefinition(AutomationEvent.REVIEW_REQUEST).ratingPage;
+
+  if (!page) throw new Error("REVIEW_REQUEST has no rating page");
+
+  return page;
 };
 
 /** Notification types written by automations, for reporting. */

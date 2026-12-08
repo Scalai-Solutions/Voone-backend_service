@@ -218,6 +218,13 @@ export const copyConfigurationInto = async (
         bonoReminderHeader: settings.bonoReminderHeader,
         bonoReminderBody: settings.bonoReminderBody,
         bonoReminderNotify: settings.bonoReminderNotify,
+        // The review request's rating page goes with its copy: a copy holding {feedback_link}
+        // without the page on would send a message with an empty link. Switched on as of the
+        // copy, so the twin's catch-up starts from its own visits.
+        ratingPageEnabled: settings.ratingPageEnabled,
+        ratingEveryVisits: settings.ratingEveryVisits,
+        googleFormUrl: settings.googleFormUrl,
+        ratingPageEnabledAt: settings.ratingPageEnabled ? new Date() : null,
         // The daily-run markers stay null: they record when a real run last sent, and a twin has
         // never run.
         birthdayLastRunDate: null,

@@ -22,6 +22,7 @@ import {
   legacyNotificationSettingsSchema,
   legacySettingsToPatch,
   notificationSettingsPatchSchema,
+  reviewFeedbackListQuerySchema,
   segmentNotificationSchema
 } from "../../modules/notifications/notifications.schema";
 
@@ -181,6 +182,33 @@ export const createNotificationsRouter = (deps: NotificationsRouterDeps): Router
       const input = legacySettingsToPatch(parse(legacyNotificationSettingsSchema, req.body));
 
       res.json(await deps.notifications.updateSettings(req.params.clinicId, input, actorFrom(req)));
+    })
+  );
+
+  // The clinic's ratings from the review request's rating page (the Opiniones page).
+  router.get(
+    "/clinics/:clinicId/review-feedback",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const query = parse(reviewFeedbackListQuerySchema, req.query);
+
+      res.json(
+        await deps.notifications.listReviewFeedback(
+          req.params.clinicId,
+          actorFrom(req),
+          query.cursor
+        )
+      );
+    })
+  );
+
+  // Whether the dashboard menu shows Opiniones: read only, so opening the dashboard never
+  // creates a settings row.
+  router.get(
+    "/clinics/:clinicId/review-feedback/status",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      res.json(await deps.notifications.reviewFeedbackStatus(req.params.clinicId, actorFrom(req)));
     })
   );
 
