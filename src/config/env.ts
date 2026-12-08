@@ -232,6 +232,18 @@ const envSchema = z.object({
       .optional()
   ),
 
+  // "Modo prueba": the sandbox twin of a clinic. Off unless SANDBOX_ENABLED is exactly "true", so
+  // shipping the code changes no clinic. SANDBOX_CLINIC_IDS is an optional comma-separated
+  // allowlist for a pilot: empty means every clinic once enabled. Both may be left blank.
+  SANDBOX_ENABLED: z.preprocess(
+    blankIsUnset,
+    z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true")
+  ),
+  SANDBOX_CLINIC_IDS: z.preprocess(blankIsUnset, z.string().optional()),
+
   SENDGRID_API_KEY: z.string().min(1).optional(),
   SENDGRID_FROM_EMAIL: z.string().email("SENDGRID_FROM_EMAIL must be a valid email").optional(),
 

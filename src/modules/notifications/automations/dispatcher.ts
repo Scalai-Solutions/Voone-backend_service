@@ -72,7 +72,9 @@ export class NotificationDispatcher {
     };
     const due = this.triggers.filter((trigger) => trigger.isDue(today));
     const clinics = await this.prisma.clinic.findMany({
-      where: { isActive: true },
+      // A sandbox twin is inactive by design; the flag is the explicit reason, so an activated
+      // twin (which the routes refuse) would still never be mailed. Real clinics are unaffected.
+      where: { isActive: true, isSandbox: false },
       select: { id: true, automations: true },
       orderBy: { createdAt: "asc" }
     });

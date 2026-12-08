@@ -43,6 +43,7 @@ const main = async (): Promise<void> => {
   const members = await prisma.member.findMany({
     where: {
       erasedAt: null,
+      clinic: { isSandbox: false },
       ...(onlyClinic ? { clinicId: onlyClinic } : {})
     },
     select: { id: true, clinicId: true, pointsBalance: true, lifetimePoints: true, tier: true }

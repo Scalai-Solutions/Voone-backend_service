@@ -1,14 +1,26 @@
 import { Router } from "express";
 import { z } from "zod";
 
-import { MembershipValidationError } from "../../common/errors/membership.errors";
+import {
+  ClinicNotFoundError,
+  MembershipValidationError
+} from "../../common/errors/membership.errors";
 import { asyncHandler } from "../../common/middleware/async-handler";
+import {
+  assertClinicIdInScope,
+  scopeOptions,
+  type ScopeLookup
+} from "../../common/middleware/sandbox-scope";
 import { createRequireStaffKey } from "../../common/middleware/staff-key";
 import { config } from "../../config/env";
 import type { DashboardService } from "../../modules/dashboard/dashboard.service";
 
 export interface DashboardRouterDeps {
   dashboard: DashboardService;
+  /** For the sandbox scope check of /dashboard/overview?clinicId= (see sandbox-scope.ts). */
+  scope: Pick<ScopeLookup, "clinicById">;
+  staffKey?: string;
+  failClosed?: boolean;
 }
 
 const clinicQuery = z.object({ clinicId: z.string().min(1, "clinicId is required") });
@@ -27,7 +39,8 @@ const clinicQuery = z.object({ clinicId: z.string().min(1, "clinicId is required
  */
 export const createDashboardRouter = (deps: DashboardRouterDeps): Router => {
   const router = Router();
-  const requireStaff = createRequireStaffKey(config.STAFF_API_KEY);
+  const scope = scopeOptions(deps, config.STAFF_API_KEY);
+  const requireStaff = createRequireStaffKey(scope.staffKey);
 
   router.get(
     "/dashboard/overview",
@@ -41,7 +54,17 @@ export const createDashboardRouter = (deps: DashboardRouterDeps): Router => {
         );
       }
 
-      res.json(await deps.dashboard.clinicOverview(parsed.data.clinicId));
+      const { clinicId } = parsed.data;
+
+      await assertClinicIdInScope(
+        req,
+        clinicId,
+        deps.scope,
+        scope,
+        () => new ClinicNotFoundError(clinicId)
+      );
+
+      res.json(await deps.dashboard.clinicOverview(clinicId));
     })
   );
 

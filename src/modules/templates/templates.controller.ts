@@ -3,6 +3,7 @@ import { getRefreshStatus } from "../wallet-refresh/refresh-status";
 import type { Request, Response } from "express";
 import { ZodError } from "zod";
 
+import { isAppError } from "../../common/errors/app-error";
 import { ConflictError } from "../../common/errors/conflict-error";
 import { TemplateNotFoundError } from "../../common/errors/template.errors";
 import {
@@ -14,6 +15,13 @@ import {
   updateVooneTemplateSchema
 } from "./templates.schema";
 import { templatesService } from "./templates.service";
+import {
+  assertClinicIdInScope,
+  prismaScopeLookup,
+  scopeOptions
+} from "../../common/middleware/sandbox-scope";
+import { config } from "../../config/env";
+import { prisma } from "../../infrastructure/database/prisma-client";
 
 /** Neither x-clinic-id nor ?clinicId= was sent: a caller mistake worth naming precisely. */
 class MissingClinicIdError extends Error {}
@@ -29,6 +37,26 @@ const getClinicId = (request: Request): string => {
   }
 
   return clinicContextSchema.parse({ clinicId }).clinicId;
+};
+
+/**
+ * The clinic a template call names, checked against the caller's session (sandbox-scope.ts):
+ * `x-clinic-id` / `?clinicId=` say which clinic, `x-voone-clinic-id` / `x-voone-sandbox` say
+ * which session is asking. A sandbox clinic's templates exist only for its own sandbox session;
+ * to anyone else they are "Template not found", like a clinic with no template (guard 4).
+ */
+const getScopedClinicId = async (request: Request): Promise<string> => {
+  const clinicId = getClinicId(request);
+
+  await assertClinicIdInScope(
+    request,
+    clinicId,
+    prismaScopeLookup(prisma),
+    scopeOptions({}, config.STAFF_API_KEY),
+    () => new TemplateNotFoundError(clinicId)
+  );
+
+  return clinicId;
 };
 
 /**
@@ -59,6 +87,15 @@ const handleControllerError = (error: unknown, res: Response) => {
 
   if (error instanceof ConflictError) {
     res.status(409).json({ message: error.message });
+    return;
+  }
+
+  // A deliberate, reviewed error class (the sandbox scope refusal among them): its own status.
+  if (isAppError(error)) {
+    res.status(error.statusCode).json({
+      code: error.code,
+      message: error.expose ? error.message : "Request failed"
+    });
     return;
   }
 
@@ -122,7 +159,7 @@ export const templatesController = {
 
   async list(req: Request, res: Response) {
     try {
-      res.json(await templatesService.listTemplates(getClinicId(req)));
+      res.json(await templatesService.listTemplates(await getScopedClinicId(req)));
     } catch (error) {
       handleControllerError(error, res);
     }
@@ -138,7 +175,7 @@ export const templatesController = {
 
   async getCurrent(req: Request, res: Response) {
     try {
-      const clinicId = getClinicId(req);
+      const clinicId = await getScopedClinicId(req);
 
       res.json(await templatesService.findByClinicId(clinicId));
     } catch (error) {
@@ -148,7 +185,7 @@ export const templatesController = {
 
   async getById(req: Request, res: Response) {
     try {
-      const clinicId = getClinicId(req);
+      const clinicId = await getScopedClinicId(req);
       const { templateId } = templateParamsSchema.parse(req.params);
 
       res.json(await templatesService.findOwnedById(templateId, clinicId));
@@ -159,7 +196,7 @@ export const templatesController = {
 
   async create(req: Request, res: Response) {
     try {
-      const clinicId = getClinicId(req);
+      const clinicId = await getScopedClinicId(req);
       const input = createTemplateSchema.parse(req.body);
       const template = await templatesService.createClinicTemplate(clinicId, input);
 
@@ -171,7 +208,7 @@ export const templatesController = {
 
   async refreshCards(req: Request, res: Response) {
     try {
-      const queued = await refreshClinicCards(getClinicId(req));
+      const queued = await refreshClinicCards(await getScopedClinicId(req));
 
       res.json({ queued });
     } catch (error) {
@@ -181,7 +218,7 @@ export const templatesController = {
 
   async refreshStatus(req: Request, res: Response) {
     try {
-      res.json(await getRefreshStatus(getClinicId(req)));
+      res.json(await getRefreshStatus(await getScopedClinicId(req)));
     } catch (error) {
       handleControllerError(error, res);
     }
@@ -189,7 +226,7 @@ export const templatesController = {
 
   async update(req: Request, res: Response) {
     try {
-      const clinicId = getClinicId(req);
+      const clinicId = await getScopedClinicId(req);
       const { templateId } = templateParamsSchema.parse(req.params);
       const input = updateTemplateSchema.parse(req.body);
 

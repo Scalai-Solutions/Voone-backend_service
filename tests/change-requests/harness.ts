@@ -14,6 +14,7 @@ import { PrismaCatalogRepository } from "../../src/modules/onboarding/catalog.re
 import { OnboardingService } from "../../src/modules/onboarding/onboarding.service";
 import { PrismaChangeRequestRepository } from "../../src/modules/change-requests/prisma.repository";
 import { ChangeRequestService } from "../../src/modules/change-requests/service";
+import { assertNotSandbox } from "../../src/modules/sandbox/sandbox.guard";
 import { createChangeRequestsRouter } from "../../src/routes/v1/change-requests.route";
 
 export interface Who {
@@ -63,7 +64,8 @@ export const useRouteHarness = (prefix: string, options: { autoApprove?: boolean
       service,
       flag: new ChangeFlagService(prismaChangeFlagDeps(db, onboarding, catalogRepository)),
       findClinic: (slug) => findClinicBySlug(db, slug),
-      clinicExists: async (id) => (await db.clinic.count({ where: { id } })) > 0
+      clinicExists: async (id) => (await db.clinic.count({ where: { id } })) > 0,
+      assertNotSandbox: (id) => assertNotSandbox(db, id)
     })
   );
   app.use(errorHandler);

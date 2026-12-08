@@ -50,6 +50,7 @@ const onlyClinic = clinicFlag >= 0 ? args[clinicFlag + 1] : undefined;
 const main = async (): Promise<void> => {
   const clinics = await prisma.clinic.findMany({
     where: {
+      isSandbox: false,
       ...(onlyClinic ? { id: onlyClinic } : {}),
       members: { some: { erasedAt: null, walletObjects: { some: {} } } }
     },

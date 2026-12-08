@@ -18,6 +18,11 @@ export interface BillingRouterDeps {
   guard: PrismaBillingGuard;
   findClinic: (slug: string) => Promise<{ id: string }>;
   clinicExists: (clinicId: string) => Promise<boolean>;
+  /**
+   * Throws SANDBOX_ACTION_BLOCKED for a sandbox twin. Required, not optional, so a router built
+   * without it fails to compile instead of letting a twin reach Stripe.
+   */
+  assertNotSandbox: (clinicId: string) => Promise<void>;
   staffKey?: string;
   /** Overrides "production refuses when no staff key is set". For tests. */
   failClosed?: boolean;
@@ -107,6 +112,9 @@ export const createBillingRouter = (deps: BillingRouterDeps): Router => {
         return;
       }
 
+      // A payment link is for a real centre to pay Voone; a twin has nothing to pay for.
+      await deps.assertNotSandbox(req.params.clinicId);
+
       res.status(201).json(await service.createInvite(req.params.clinicId, body.data));
     })
   );
@@ -153,6 +161,8 @@ export const createBillingRouter = (deps: BillingRouterDeps): Router => {
 
         return;
       }
+
+      await deps.assertNotSandbox(req.params.clinicId);
 
       await service.setBillingStartsAt(
         req.params.clinicId,
@@ -206,6 +216,9 @@ export const createBillingRouter = (deps: BillingRouterDeps): Router => {
 
       const service = serviceOrThrow();
       const clinic = await deps.findClinic(req.params.slug);
+
+      // The portal changes the card and cancels at Stripe: never for a twin.
+      await deps.assertNotSandbox(clinic.id);
 
       res.json(await service.portalFor(clinic.id));
     })

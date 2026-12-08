@@ -70,6 +70,7 @@ import {
 } from "../../src/modules/points/prisma-points-ledger.repository";
 import { membersRouter } from "../../src/routes/v1/members.route";
 import { createPointsRouter } from "../../src/routes/v1/points.route";
+import { prismaScopeLookup } from "../../src/common/middleware/sandbox-scope";
 import { deriveRedemptionCode } from "../../src/wallet/engine/redemption-code";
 import { PrismaLoyaltyCardAssembler } from "../../src/wallet/prisma-loyalty-card.assembler";
 import { createClinicWithLogo, db, removeClinic } from "../admin/admin-clinics.harness";
@@ -124,9 +125,7 @@ app.use(
   membersRouter,
   createPointsRouter({
     points,
-    clinicOfMember: async (memberId) =>
-      (await db.member.findUnique({ where: { id: memberId }, select: { clinicId: true } }))
-        ?.clinicId ?? null,
+    clinicOfMember: prismaScopeLookup(db).clinicOfMember,
     usesProgram: (clinicId) => hasActiveProgram(db, clinicId)
   })
 );

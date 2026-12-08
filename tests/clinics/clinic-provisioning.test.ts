@@ -538,6 +538,9 @@ describe("toProvisionedSummary", () => {
         contactPhone: null,
         contactEmail: null,
         perkValues: null,
+        isSandbox: false,
+        sandboxOfId: null,
+        sandboxCopiedFrom: null,
         createdAt: new Date(),
         updatedAt: new Date()
       },
@@ -588,6 +591,9 @@ describe("toProvisionedSummary", () => {
           contactPhone: null,
           contactEmail: null,
           perkValues: null,
+          isSandbox: false,
+          sandboxOfId: null,
+          sandboxCopiedFrom: null,
           createdAt: new Date(),
           updatedAt: new Date()
         },

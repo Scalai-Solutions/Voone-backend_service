@@ -45,7 +45,7 @@ const { templatesService } = await import("../../src/modules/templates/templates
 const { ConflictError } = await import("../../src/common/errors/conflict-error");
 const { TemplateNotFoundError } = await import("../../src/common/errors/template.errors");
 
-const TEMPLATE = { id: "t1", clinicId: "c1" };
+const TEMPLATE = { id: "t1", clinicId: "c1", clinic: { isSandbox: false } };
 
 const INPUT = {
   presetId: "p1",

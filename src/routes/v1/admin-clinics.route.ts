@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import {
   OnboardingProgramStatus,
   Prisma,
@@ -9,7 +9,20 @@ import { z } from "zod";
 
 import { MembershipValidationError } from "../../common/errors/membership.errors";
 import { asyncHandler } from "../../common/middleware/async-handler";
+import {
+  assertClinicInScope,
+  prismaScopeLookup,
+  SANDBOX_HEADER,
+  scopeOptions
+} from "../../common/middleware/sandbox-scope";
 import { createRequireStaffKey } from "../../common/middleware/staff-key";
+import { SandboxBlockedError } from "../../modules/sandbox/sandbox.errors";
+import { createRegistryRevoker } from "../../modules/sandbox/sandbox.wallet";
+import { revokeTwinWalletObjects, wipeTwinRows } from "../../modules/sandbox/sandbox.wipe";
+import {
+  deleteClinicAndShell,
+  deleteClinicMemberData
+} from "../../modules/clinics/clinic-deletion";
 import { config } from "../../config/env";
 import { prisma } from "../../infrastructure/database/prisma-client";
 import {
@@ -101,6 +114,17 @@ const passwordSetupSchema = z
     path: ["confirmPassword"],
     message: "Las contraseñas no coinciden"
   });
+
+/**
+ * For the routes that change a USER, not a clinic (the password change, the token password
+ * setup). A twin has no users, so whoever such a request names is a real person, and a request
+ * from a "Modo prueba" session must not touch them. Refused on the header's mere presence, any
+ * value including empty (the safe direction), before anything is read or written. The frontend
+ * refuses first; this is the backend's own lock.
+ */
+const refuseSandboxRequest = (req: Request): void => {
+  if (req.header(SANDBOX_HEADER) !== undefined) throw new SandboxBlockedError();
+};
 
 const passwordChangeSchema = z
   .object({
@@ -332,7 +356,8 @@ const adminClinicsQuerySchema = z.object({
 type AdminClinicsQuery = z.infer<typeof adminClinicsQuerySchema>;
 
 const adminClinicsWhere = (query: AdminClinicsQuery): Prisma.ClinicWhereInput => {
-  const clauses: Prisma.ClinicWhereInput[] = [];
+  // A sandbox twin is never a centre in Voone's own list, whatever the filters.
+  const clauses: Prisma.ClinicWhereInput[] = [{ isSandbox: false }];
 
   if (query.q) {
     clauses.push({
@@ -367,7 +392,7 @@ const adminClinicsWhere = (query: AdminClinicsQuery): Prisma.ClinicWhereInput =>
     });
   }
 
-  return clauses.length ? { AND: clauses } : {};
+  return { AND: clauses };
 };
 
 const listAdminClinics = (query: AdminClinicsQuery = { limit: 10, offset: 0 }) =>
@@ -506,7 +531,7 @@ const getAdminClinicSafe = async (clinicId: string) => {
 
 const listAdminMembers = () =>
   prisma.member.findMany({
-    where: { erasedAt: null },
+    where: { erasedAt: null, clinic: { isSandbox: false } },
     include: {
       clinic: { include: { template: true } },
       walletObjects: true
@@ -536,6 +561,8 @@ adminClinicsRouter.post(
   "/auth/password",
   createRequireStaffKey(config.STAFF_API_KEY),
   asyncHandler(async (req, res) => {
+    refuseSandboxRequest(req);
+
     const parsed = passwordChangeSchema.safeParse(req.body);
 
     if (!parsed.success) {
@@ -618,6 +645,9 @@ adminClinicsRouter.post(
       return;
     }
 
+    // Before the setup token is written and before any mail: a twin's owner is never contacted.
+    if (clinic.isSandbox) throw new SandboxBlockedError();
+
     const owner = clinic.users.find((user) => user.role === "OWNER") ?? clinic.users[0];
 
     if (!owner) {
@@ -689,6 +719,8 @@ adminClinicsRouter.get(
 adminClinicsRouter.post(
   "/auth/password-setup/:token",
   asyncHandler(async (req, res) => {
+    refuseSandboxRequest(req);
+
     const parsed = passwordSetupSchema.safeParse(req.body);
 
     if (!parsed.success) {
@@ -761,13 +793,49 @@ const assertCanActivate = (clinic: AdminClinicSummaryInput): void => {
   }
 };
 
+class HiddenClinic extends Error {}
+
+const isSandboxClinic = async (clinicId: string): Promise<boolean> =>
+  (await prismaScopeLookup(prisma).clinicById(clinicId))?.isSandbox ?? false;
+
+/**
+ * The sandbox scope check for the by-id admin routes, which serve two callers. A Voone admin
+ * (`x-actor-role: voone_admin`, set by the admin portal's proxy) may look at any clinic,
+ * a twin included, with no sandbox header: admins cannot enter a sandbox, so their requests
+ * never carry one. Anyone else is a clinic's own session (Settings › Información del centro)
+ * and follows the same rules as every clinic route: false means "answer as for an unknown
+ * clinic", and a session that does not match the clinic is refused with a 403.
+ */
+const visibleToCaller = async (req: Request, clinicId: string): Promise<boolean> => {
+  if (req.header("x-actor-role") === "voone_admin") return true;
+
+  const clinic = await prismaScopeLookup(prisma).clinicById(clinicId);
+
+  if (!clinic) return true;
+
+  try {
+    assertClinicInScope(
+      req,
+      clinic,
+      scopeOptions({}, config.STAFF_API_KEY),
+      () => new HiddenClinic()
+    );
+
+    return true;
+  } catch (error) {
+    if (error instanceof HiddenClinic) return false;
+
+    throw error;
+  }
+};
+
 adminClinicsRouter.patch(
   "/admin/clinics/:clinicId",
   createRequireStaffKey(config.STAFF_API_KEY),
   asyncHandler(async (req, res) => {
     const clinic = await prisma.clinic.findUnique({ where: { id: req.params.clinicId } });
 
-    if (!clinic) {
+    if (!clinic || !(await visibleToCaller(req, clinic.id))) {
       res.status(404).json({ message: "Clinic not found" });
       return;
     }
@@ -787,6 +855,10 @@ adminClinicsRouter.patch(
     const requestedActive = typeof req.body?.isActive === "boolean" ? req.body.isActive : undefined;
     const voonePlan = isVooneAdmin ? requestedPlan : undefined;
     const isActive = isVooneAdmin ? requestedActive : undefined;
+
+    // A twin is never live: code that checks only isActive (the dispatcher, automations, billing)
+    // would treat it as a real centre. Refused whole, so no field sent alongside is saved.
+    if (clinic.isSandbox && isActive === true) throw new SandboxBlockedError();
     const ignoredFields = isVooneAdmin
       ? []
       : [
@@ -796,12 +868,45 @@ adminClinicsRouter.patch(
 
     // The centre's own details and billing information, from Settings › Información del centro.
     // Unknown keys (voonePlan, isActive) are stripped by the schema and handled above.
-    const details = clinicDetailsSchema.safeParse(req.body ?? {});
+    // A twin accepts a billing field as null too (a centre-info form may send them all, empty):
+    // null clears, which is harmless there. A real clinic's body is parsed exactly as before.
+    const detailsBody =
+      clinic.isSandbox && req.body && typeof req.body === "object"
+        ? Object.fromEntries(
+            Object.entries(req.body as Record<string, unknown>).filter(
+              ([key, value]) => !(key.startsWith("billing") && value === null)
+            )
+          )
+        : (req.body ?? {});
+    const details = clinicDetailsSchema.safeParse(detailsBody);
 
     if (!details.success) {
       throw new MembershipValidationError(
         details.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")
       );
+    }
+
+    // Billing details are what Voone invoices and what Stripe would receive; a twin has none.
+    // Setting a NON-EMPTY value that differs from the current one is refused, whole, like the
+    // activation above. Empty (a clear), absent and unchanged values pass, so a centre-info form
+    // that always sends every field still saves on a twin. Covers both callers of this handler.
+    if (
+      clinic.isSandbox &&
+      (
+        [
+          [details.data.billingName, clinic.billingName],
+          [details.data.billingTaxId, clinic.billingTaxId],
+          [details.data.billingEmail, clinic.billingEmail],
+          [details.data.billingAddressLine, clinic.billingAddressLine],
+          [details.data.billingPostalCode, clinic.billingPostalCode]
+        ] as const
+      ).some(([sent, current]) => {
+        const value = billingPatch(sent);
+
+        return value !== undefined && value !== null && value !== current;
+      })
+    ) {
+      throw new SandboxBlockedError();
     }
 
     // Turning a draft on is an activation like POST .../activate, so it meets the same checks.
@@ -878,6 +983,9 @@ adminClinicsRouter.post(
       return;
     }
 
+    // A twin is never activated, even if something already marked it active.
+    if (await isSandboxClinic(clinic.id)) throw new SandboxBlockedError();
+
     // Activating a centre that is already live is a no-op, whatever its card holds now.
     if (!clinic.isActive) {
       assertCanActivate(clinic);
@@ -901,13 +1009,28 @@ adminClinicsRouter.delete(
       return;
     }
 
+    // A twin goes only with its real clinic (below) or through the sandbox reset, never on its own.
+    if (clinic.isSandbox) throw new SandboxBlockedError();
+
+    // A real clinic may have a "Modo prueba" twin. It restricts this delete (Clinic.sandboxOfId), so
+    // it goes first, whole: its wallet objects are revoked, its data wiped, then its own shell.
+    const twin = await prisma.clinic.findUnique({
+      where: { sandboxOfId: clinic.id },
+      select: { id: true }
+    });
+
+    if (twin) {
+      await revokeTwinWalletObjects(prisma, twin.id, createRegistryRevoker(prisma));
+    }
+
     /**
      * Every table holding a non-cascading foreign key to Member or Clinic must be cleared
      * here, newest dependants first, or Postgres rejects the member/clinic delete with a
      * foreign key violation (P2003) and the admin panel sees a 500. The loyalty engine
      * tables (points ledger, visits, rewards, referrals) and notification deliveries were
      * added after this handler was written and are the reason deletes of any clinic with
-     * real activity failed.
+     * real activity failed. The list itself lives in `clinic-deletion.ts`, shared with the
+     * sandbox twin's wipe.
      *
      * The timeout is raised above Prisma's 5s default because these are fourteen
      * sequential round trips over tables a real clinic has filled — members, ledgers,
@@ -919,28 +1042,16 @@ adminClinicsRouter.delete(
      */
     await prisma.$transaction(
       async (tx) => {
-        // Restrict on Member, so it must go before the members themselves.
-        await tx.notificationDelivery.deleteMany({ where: { member: { clinicId: clinic.id } } });
-        // Rewards reference PaidVisit (redeemedVisitId) and OnboardingProgram, so they go first.
-        await tx.memberReward.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.memberSaving.deleteMany({ where: { clinicId: clinic.id } });
-        // Cascades on Clinic and Member and points at PaidVisit; deleted explicitly so this list
-        // is the whole story.
-        await tx.reviewFeedback.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.paidVisit.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.referral.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.pointsTransaction.deleteMany({ where: { clinicId: clinic.id } });
-        // Cascades on Member, but deleted explicitly so this list is the whole story.
-        await tx.passClaim.deleteMany({ where: { member: { clinicId: clinic.id } } });
-        await tx.walletObject.deleteMany({ where: { member: { clinicId: clinic.id } } });
-        await tx.member.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.walletClass.deleteMany({ where: { clinicTemplate: { clinicId: clinic.id } } });
-        await tx.clinicTemplate.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.clinicTreatment.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.user.deleteMany({ where: { clinicId: clinic.id } });
-        await tx.clinic.delete({ where: { id: clinic.id } });
+        if (twin) {
+          await wipeTwinRows(tx, twin.id);
+          await deleteClinicAndShell(tx, twin.id);
+        }
+
+        await deleteClinicMemberData(tx, clinic.id);
+        await deleteClinicAndShell(tx, clinic.id);
       },
-      { timeout: 30_000 }
+      // The twin's deletes come on top of the clinic's own.
+      { timeout: twin ? 60_000 : 30_000 }
     );
 
     res.status(204).send();
@@ -953,7 +1064,7 @@ adminClinicsRouter.get(
   asyncHandler(async (req, res) => {
     const clinic = await getAdminClinicSafe(req.params.clinicId);
 
-    if (!clinic) {
+    if (!clinic || !(await visibleToCaller(req, req.params.clinicId))) {
       res.status(404).json({ message: "Clinic not found" });
       return;
     }
