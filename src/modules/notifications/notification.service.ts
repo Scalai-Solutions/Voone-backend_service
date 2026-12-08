@@ -30,7 +30,10 @@ import type {
   NotificationSettingsPatch,
   SegmentNotificationInput
 } from "./notifications.schema";
-import { AutomationSettingsService, NEW_CLINIC_SETTINGS } from "./automations/automation-settings.service";
+import {
+  AutomationSettingsService,
+  NEW_CLINIC_SETTINGS
+} from "./automations/automation-settings.service";
 import { AutomationDispatchService } from "./automations/dispatch.service";
 import { TierUpgradeNotifier, tierMessageKey } from "./automations/tier-upgrade";
 import { objectHasUsers } from "../../wallet/providers/google/objectService";
