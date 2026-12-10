@@ -105,7 +105,7 @@ export default defineRailway(() => {
       // Off unless SANDBOX_ENABLED is "true". SANDBOX_CLINIC_IDS is an optional comma-separated
       // allowlist for a pilot on some clinics first; empty means every clinic once enabled. Neither
       // is a secret. Declared here because this file deletes any variable it does not name.
-      SANDBOX_ENABLED: "false",
+      SANDBOX_ENABLED: "true",
       SANDBOX_CLINIC_IDS: "",
 
       // --- Email (SendGrid) ---
