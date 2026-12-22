@@ -121,20 +121,20 @@ An opt-in mode of `REVIEW_REQUEST`. It is off for every clinic until it is switc
 {
   "ratingPageEnabled": true,
   "ratingEveryVisits": 3,
-  "googleFormUrl": "https://forms.gle/…",
   "automations": { "REVIEW_REQUEST": { "body": "… {feedback_link}" } }
 }
 ```
 
 **When it is sent.** With the page on, the request goes out after every `ratingEveryVisits` visits (1–20, default 3), counting the member's non-voided visits. It stops for good once the member rates.
 
+Either way (page on or off), the after-visit request is a delayed job that runs **one hour** after the visit is recorded (`REVIEW_REQUEST_DELAY_MS`), and decides then whether the member is due. Sent at once it reached the phone together with the visit's points message, and an iPhone shows only one of two Apple Wallet updates arriving at the same moment. The daily catch-up leaves visits younger than that hour to the delayed job.
+
 **The link.** `{feedback_link}` is the member's own link to `<FRONTEND_URL>/opina/<token>`.
 
-**Where the stars lead.** 4–5 stars go on to `googleReviewUrl`. 1–3 stars go on to `googleFormUrl`, and also keep a link to Google, because Google's policy forbids asking only satisfied clients.
+**Where the stars lead.** The page never moves on by itself. 5 stars get a message asking for a Google review and a prominent button to `googleReviewUrl`; pressing it is recorded (`googleClickedAt`), which is how the clinic counts 5-star Google reviews. 1–4 stars get a free-text box: the comment is stored on the `ReviewFeedback` row and shown on the clinic's Opiniones page. They also keep a small link to Google, because Google's policy forbids asking only satisfied clients. `googleFormUrl` is no longer used (it was where 1–3 stars went before comments).
 
 **What a save must satisfy.** A save that touches the page or the review copy is refused unless:
 
-- with the page on, `googleFormUrl` is set;
 - with the page on, the body contains `{feedback_link}`, and the longest likely Apple card line still shows the whole link;
 - with the page off, the copy does not contain `{feedback_link}`.
 
@@ -142,13 +142,14 @@ An opt-in mode of `REVIEW_REQUEST`. It is off for every clinic until it is switc
 
 **Public endpoints** (no login; the token is the key):
 
-| Endpoint                                            | Notes                                                                                                                          |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /api/v1/review-feedback/:token`                | Returns the clinic's name, logo and colour, plus the outcome once rated.                                                       |
-| `POST /api/v1/review-feedback/:token/rating`        | Body `{ "rating": 1-5 }`. Saves the stars and answers `{ rating, destination: "GOOGLE" \| "FORM" \| "NONE", url, googleUrl }`. |
-| `POST /api/v1/review-feedback/:token/click/:target` | `target` is `google` or `form`; takes no body. Records, the first time only, that the page sent the customer there.            |
+| Endpoint                                            | Notes                                                                                                                                                 |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/review-feedback/:token`                | Returns the clinic's name, logo and colour, plus the outcome once rated.                                                                              |
+| `POST /api/v1/review-feedback/:token/rating`        | Body `{ "rating": 1-5 }`. Saves the stars and answers `{ rating, destination: "GOOGLE" \| "NONE", url, googleUrl, asksComment, comment }`.            |
+| `POST /api/v1/review-feedback/:token/comment`       | Body `{ "comment": "…" }` (up to 2000 characters). Only for a link rated 1–4 stars; blank clears it. Answers like `/rating`.                          |
+| `POST /api/v1/review-feedback/:token/click/:target` | `target` is `google` (or `form`, for pages from before comments); takes no body. Records, the first time only, that the page sent the customer there. |
 
-**Staff list (Opiniones).** `GET /api/v1/clinics/:clinicId/review-feedback?cursor=uuid` returns the rated links, newest first, as `{ "items": [...], "nextCursor": "uuid-or-null" }`. Each item has the member's name, the visit date, the stars, the rating date, `googleClicked` and `formClicked`.
+**Staff list (Opiniones).** `GET /api/v1/clinics/:clinicId/review-feedback?cursor=uuid` returns the rated links, newest first, as `{ "items": [...], "nextCursor": "uuid-or-null" }`. Each item has the member's name, the visit date, the stars, the rating date, `googleClicked`, `formClicked` and `comment`.
 
 `GET /api/v1/clinics/:clinicId/review-feedback/status` returns `{ "ratingPageEnabled": boolean, "everEnabled": boolean }`, for the dashboard menu: Opiniones shows once the page was ever switched on. It only reads, so a clinic without a settings row does not get one.
 

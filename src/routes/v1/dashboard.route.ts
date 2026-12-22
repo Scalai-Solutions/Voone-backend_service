@@ -14,9 +14,12 @@ import {
 import { createRequireStaffKey } from "../../common/middleware/staff-key";
 import { config } from "../../config/env";
 import type { DashboardService } from "../../modules/dashboard/dashboard.service";
+import type { PlatformMetricsService } from "../../modules/dashboard/platform-metrics.service";
 
 export interface DashboardRouterDeps {
   dashboard: DashboardService;
+  /** Every clinic's figures together, for the admin metrics panel. */
+  platformMetrics?: Pick<PlatformMetricsService, "metrics">;
   /** For the sandbox scope check of /dashboard/overview?clinicId= (see sandbox-scope.ts). */
   scope: Pick<ScopeLookup, "clinicById">;
   staffKey?: string;
@@ -73,6 +76,20 @@ export const createDashboardRouter = (deps: DashboardRouterDeps): Router => {
     requireStaff,
     asyncHandler(async (_req, res) => {
       res.json(await deps.dashboard.platformOverview());
+    })
+  );
+
+  router.get(
+    "/admin/metrics",
+    requireStaff,
+    asyncHandler(async (_req, res) => {
+      if (!deps.platformMetrics) {
+        res.status(404).json({ code: "NOT_FOUND", message: "Not found" });
+        return;
+      }
+
+      res.setHeader("Cache-Control", "no-store");
+      res.json(await deps.platformMetrics.metrics());
     })
   );
 

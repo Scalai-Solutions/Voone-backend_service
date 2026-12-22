@@ -248,11 +248,6 @@ export class AutomationSettingsService {
       return;
     }
 
-    if (!merged.googleFormUrl) {
-      throw new NotificationValidationError(
-        `${label}: completa el enlace del formulario para usar la página de valoración`
-      );
-    }
     if (!inBody) {
       throw new NotificationValidationError(
         `${label}: el mensaje debe incluir {${FEEDBACK_LINK_VARIABLE}} para enviar la página de valoración`

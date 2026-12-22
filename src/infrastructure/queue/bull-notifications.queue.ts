@@ -6,7 +6,8 @@ import type {
   GoogleSaveCheckJob,
   NotificationJobQueue,
   NotificationService,
-  PointsCreditNotificationJob
+  PointsCreditNotificationJob,
+  ReviewRequestJob
 } from "../../modules/notifications/notification.service";
 import { redisConnection } from "./bull-wallet-sync.queue";
 
@@ -16,7 +17,8 @@ type NotificationQueueJob =
   | { kind: "notification"; notificationId: string }
   | { kind: "delivery"; deliveryId: string }
   | ({ kind: "points-credit" } & PointsCreditNotificationJob)
-  | ({ kind: "google-save-check" } & GoogleSaveCheckJob);
+  | ({ kind: "google-save-check" } & GoogleSaveCheckJob)
+  | ({ kind: "review-request" } & ReviewRequestJob);
 
 export class BullNotificationQueue implements NotificationJobQueue {
   private readonly queue: Queue<NotificationQueueJob>;
@@ -61,6 +63,15 @@ export class BullNotificationQueue implements NotificationJobQueue {
     );
   }
 
+  async enqueueReviewRequest(job: ReviewRequestJob, delayMs: number): Promise<void> {
+    await this.queue.add(
+      "review-request",
+      { kind: "review-request", ...job },
+      // One per visit: a retried visit hook does not queue a second request.
+      { jobId: `review-request-${job.visitId}`, delay: delayMs }
+    );
+  }
+
   async close(): Promise<void> {
     await this.queue.close();
   }
@@ -86,6 +97,11 @@ export const createNotificationWorker = (
 
       if (job.data.kind === "google-save-check") {
         await service.processGoogleSaveCheck(job.data);
+        return;
+      }
+
+      if (job.data.kind === "review-request") {
+        await service.processReviewRequest(job.data);
         return;
       }
 

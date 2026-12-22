@@ -11,6 +11,7 @@ import {
   dueForRatingPage,
   type RatingPageSettings
 } from "../../../src/modules/notifications/automations/triggers/rating-page.trigger";
+import { REVIEW_REQUEST_DELAY_MS } from "../../../src/modules/notifications/automations/triggers/review-request.trigger";
 
 const DEFAULTS = resolveAutomations([]);
 /** The copy switching the page on saves: the only copy the page sends. */
@@ -251,22 +252,33 @@ describe("RatingPageNotifier (after a visit, with the rating page on)", () => {
     expect([...s.created, ...s.sent]).toEqual([]);
   });
 
-  it("creates nothing while the automation, marketing or the form link is off", async () => {
+  it("creates nothing while the automation, marketing or the Google link is off", async () => {
     const off = stub({ position: 3, visit, automationEnabled: false });
     const noMarketing = stub({ position: 3, visit });
-    const noForm = stub({ position: 3, visit });
+    const noGoogle = stub({ position: 3, visit });
 
     await new RatingPageNotifier(off.prisma, off.sender, linkFor).notifyIfDue(input, SETTINGS);
     await new RatingPageNotifier(noMarketing.prisma, noMarketing.sender, linkFor).notifyIfDue(
       input,
       { ...SETTINGS, marketingEnabled: false }
     );
-    await new RatingPageNotifier(noForm.prisma, noForm.sender, linkFor).notifyIfDue(input, {
+    await new RatingPageNotifier(noGoogle.prisma, noGoogle.sender, linkFor).notifyIfDue(input, {
+      ...SETTINGS,
+      googleReviewUrl: null
+    });
+
+    expect([off, noMarketing, noGoogle].flatMap((s) => [...s.created, ...s.sent])).toEqual([]);
+  });
+
+  it("no longer needs the clinic's form link: comments stay in Voone", async () => {
+    const s = stub({ position: 3, visit });
+
+    await new RatingPageNotifier(s.prisma, s.sender, linkFor).notifyIfDue(input, {
       ...SETTINGS,
       googleFormUrl: null
     });
 
-    expect([off, noMarketing, noForm].flatMap((s) => [...s.created, ...s.sent])).toEqual([]);
+    expect(s.sent).toHaveLength(1);
   });
 
   it("sends nothing when the saved copy has no rating link (switched off mid-send)", async () => {
@@ -399,6 +411,16 @@ describe("RatingPageTrigger (daily catch-up, with the rating page on)", () => {
       clinicId: "c1",
       voidedAt: null,
       createdAt: { gte: SETTINGS.ratingPageEnabledAt }
+    });
+  });
+
+  it("leaves visits recorded within the hour to the delayed after-visit job", async () => {
+    const s = stub({ recent: [] });
+
+    await new RatingPageTrigger(s.prisma, s.sender, linkFor).findRecipients(ctx, SETTINGS);
+
+    expect(s.recentArgs[0].where).toMatchObject({
+      createdAt: { lte: new Date(ctx.now.getTime() - REVIEW_REQUEST_DELAY_MS) }
     });
   });
 

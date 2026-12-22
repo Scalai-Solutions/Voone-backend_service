@@ -38,6 +38,7 @@ import { AutomationDispatchService } from "./automations/dispatch.service";
 import { TierUpgradeNotifier, tierMessageKey } from "./automations/tier-upgrade";
 import { objectHasUsers } from "../../wallet/providers/google/objectService";
 import { ReviewRequestModeNotifier } from "./automations/triggers/rating-page.trigger";
+import { REVIEW_REQUEST_DELAY_MS } from "./automations/triggers/review-request.trigger";
 import { ReviewFeedbackService } from "../review-feedback/review-feedback.service";
 import { NotificationQuotaService } from "./quota.service";
 import { linkifyForGoogle, personalise, usesMemberName } from "./template";
@@ -105,11 +106,19 @@ export const GOOGLE_SAVE_CHECK_DELAYS_MS = [
   30_000, 30_000, 60_000, 60_000, 60_000, 60_000
 ] as const;
 
+/** The review request owed for one recorded visit, checked again when the job runs. */
+export interface ReviewRequestJob {
+  memberId: string;
+  clinicId: string;
+  visitId: string;
+}
+
 export interface NotificationJobQueue {
   enqueueNotification(notificationId: string, delayMs?: number): Promise<void>;
   enqueueDelivery(deliveryId: string, delayMs?: number): Promise<void>;
   enqueuePointsCredit(job: PointsCreditNotificationJob): Promise<void>;
   enqueueGoogleSaveCheck(job: GoogleSaveCheckJob, delayMs: number): Promise<void>;
+  enqueueReviewRequest(job: ReviewRequestJob, delayMs: number): Promise<void>;
 }
 
 /**
@@ -164,6 +173,21 @@ export class NotificationService {
     this.tierUpgrades = new TierUpgradeNotifier(prisma, this.automationSender);
     this.reviewRequests = new ReviewRequestModeNotifier(prisma, this.automationSender);
     this.reviewFeedback = new ReviewFeedbackService(prisma);
+  }
+
+  /**
+   * The after-visit hook: queues the visit's review request for REVIEW_REQUEST_DELAY_MS later
+   * rather than sending it now. Whether it is due is decided when the job runs, so a visit
+   * voided, a request switched off or a member already asked in the meantime sends nothing.
+   * A job lost before it runs (an inline queue restarted) is picked up by the daily catch-up.
+   */
+  async scheduleReviewRequest(visit: ReviewRequestJob): Promise<void> {
+    await this.jobs.enqueueReviewRequest(visit, REVIEW_REQUEST_DELAY_MS);
+  }
+
+  /** The delayed job queued by scheduleReviewRequest. */
+  async processReviewRequest(job: ReviewRequestJob): Promise<void> {
+    await this.reviewRequests.notifyIfDue(job);
   }
 
   async broadcast(

@@ -106,7 +106,7 @@ describe("rating page settings", () => {
     expect(saved()[0].update).toEqual({ ratingEveryVisits: 5 });
   });
 
-  it("refuses the page without the clinic's form link", async () => {
+  it("switches the page on without a form link: 1-4 stars now comment in Voone", async () => {
     const { service } = build();
 
     await expect(
@@ -114,15 +114,13 @@ describe("rating page settings", () => {
         ratingPageEnabled: true,
         automations: { REVIEW_REQUEST: { body: PAGE_BODY } }
       })
-    ).rejects.toThrow(/enlace del formulario/);
+    ).resolves.toBeDefined();
   });
 
-  it("refuses clearing the form link while the page is on", async () => {
+  it("lets the old form link be cleared while the page is on", async () => {
     const { service } = pageOn();
 
-    await expect(service.patch("c1", { googleFormUrl: null })).rejects.toThrow(
-      /enlace del formulario/
-    );
+    await expect(service.patch("c1", { googleFormUrl: null })).resolves.toBeDefined();
   });
 
   it("refuses the page while the message has no {feedback_link} to send", async () => {

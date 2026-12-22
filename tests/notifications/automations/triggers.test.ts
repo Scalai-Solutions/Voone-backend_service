@@ -175,20 +175,39 @@ describe("BonoInactiveTrigger", () => {
   });
 });
 
-/** paidVisit.groupBy as Postgres would answer it: only members at the HAVING threshold. */
+/**
+ * paidVisit.groupBy as Postgres would answer it: only the members asked about, at the HAVING
+ * threshold.
+ */
 const visitCounts =
   (counts: Record<string, number>) =>
-  async ({ having }: { having: { memberId: { _count: { gte: number } } } }) =>
+  async ({
+    where,
+    having
+  }: {
+    where?: { memberId?: { in?: string[] } };
+    having: { memberId: { _count: { gte: number } } };
+  }) =>
     Object.entries(counts)
+      .filter(([memberId]) => !where?.memberId?.in || where.memberId.in.includes(memberId))
       .filter(([, count]) => count >= having.memberId._count.gte)
       .map(([memberId, count]) => ({ memberId, _count: { _all: count } }));
 
 describe("ReviewRequestTrigger", () => {
   const ctx = ctxFor("REVIEW_REQUEST");
-  const build = (opts: { recent: string[]; counts: Record<string, number>; asked?: string[] }) =>
+  const build = (opts: {
+    recent: string[];
+    counts: Record<string, number>;
+    asked?: string[];
+    /** Members with a visit recorded within the hour (their delayed job is pending). */
+    fresh?: string[];
+  }) =>
     new ReviewRequestTrigger({
       paidVisit: {
-        findMany: async () => opts.recent.map((memberId) => ({ memberId })),
+        findMany: async ({ where }: { where: { createdAt?: { gt?: Date } } }) =>
+          (where.createdAt?.gt ? (opts.fresh ?? []) : opts.recent).map((memberId) => ({
+            memberId
+          })),
         groupBy: visitCounts(opts.counts)
       },
       notificationDelivery: {
@@ -218,6 +237,16 @@ describe("ReviewRequestTrigger", () => {
 
   it("does nothing when nobody visited this week", async () => {
     expect(await build({ recent: [], counts: {} }).findRecipients(ctx)).toEqual([]);
+  });
+
+  it("leaves a member who came in within the hour to the delayed after-visit job", async () => {
+    const trigger = build({
+      recent: ["earlier", "justNow"],
+      counts: { earlier: 2, justNow: 2 },
+      fresh: ["justNow"]
+    });
+
+    expect((await trigger.findRecipients(ctx)).map((r) => r.memberId)).toEqual(["earlier"]);
   });
 });
 
