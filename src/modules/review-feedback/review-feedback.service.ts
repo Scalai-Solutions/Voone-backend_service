@@ -1,7 +1,15 @@
 import type { PrismaClient } from "@prisma/client";
 
-import { ReviewFeedbackNotFoundError } from "../../common/errors/review-feedback.errors";
-import { ratingOutcome, type RatingOutcome } from "./review-feedback";
+import {
+  ReviewFeedbackNotFoundError,
+  ReviewFeedbackValidationError
+} from "../../common/errors/review-feedback.errors";
+import {
+  GOOGLE_MIN_RATING,
+  normalizeComment,
+  ratingOutcome,
+  type RatingOutcome
+} from "./review-feedback";
 
 export type FeedbackClickTarget = "GOOGLE" | "FORM";
 
@@ -23,8 +31,10 @@ export interface RatedFeedbackItem {
   ratedAt: string;
   /** Sent on to the clinic's Google reviews (by the redirect or the link). */
   googleClicked: boolean;
-  /** Sent on to the clinic's own form. */
+  /** Sent on to the clinic's own form (ratings from before comments replaced it). */
   formClicked: boolean;
+  /** What the customer wrote on the page; null when they wrote nothing. */
+  comment: string | null;
 }
 
 export const FEEDBACK_PAGE_SIZE = 25;
@@ -59,7 +69,9 @@ export class ReviewFeedbackService {
         color: clinic.template?.hexBackgroundColor ?? null
       },
       outcome:
-        feedback.rating === null ? null : ratingOutcome(feedback.rating, linksOf(feedback.clinic))
+        feedback.rating === null
+          ? null
+          : ratingOutcome(feedback.rating, linksOf(feedback.clinic), feedback.comment)
     };
   }
 
@@ -80,7 +92,31 @@ export class ReviewFeedbackService {
       })
     ]);
 
-    return ratingOutcome(rating, linksOf(feedback.clinic));
+    return ratingOutcome(rating, linksOf(feedback.clinic), feedback.comment);
+  }
+
+  /**
+   * Saves what the customer wrote under their stars. Only a rated link below a perfect rating
+   * asks for one; saving again replaces it, and an empty text clears it.
+   */
+  async comment(token: string, text: string): Promise<RatingOutcome> {
+    const feedback = await this.find(token);
+
+    if (feedback.rating === null) {
+      throw new ReviewFeedbackValidationError("Elige primero tus estrellas");
+    }
+    if (feedback.rating >= GOOGLE_MIN_RATING) {
+      throw new ReviewFeedbackValidationError("Esta valoración no lleva comentario");
+    }
+
+    const comment = normalizeComment(text);
+
+    await this.prisma.reviewFeedback.update({
+      where: { id: feedback.id },
+      data: { comment, commentedAt: comment === null ? null : this.now() }
+    });
+
+    return ratingOutcome(feedback.rating, linksOf(feedback.clinic), comment);
   }
 
   /** Records, the first time only, that the page sent the customer on to Google or the form. */
@@ -134,6 +170,7 @@ export class ReviewFeedbackService {
         createdAt: true,
         googleClickedAt: true,
         formClickedAt: true,
+        comment: true,
         member: { select: { name: true } },
         visit: { select: { occurredAt: true } }
       }
@@ -150,7 +187,8 @@ export class ReviewFeedbackService {
         rating: row.rating ?? 0,
         ratedAt: (row.ratedAt ?? row.createdAt).toISOString(),
         googleClicked: row.googleClickedAt !== null,
-        formClicked: row.formClickedAt !== null
+        formClicked: row.formClickedAt !== null,
+        comment: row.comment
       })),
       nextCursor: rows.length > FEEDBACK_PAGE_SIZE ? page[page.length - 1].id : null
     };
@@ -162,12 +200,13 @@ export class ReviewFeedbackService {
       select: {
         id: true,
         rating: true,
+        comment: true,
         clinic: {
           select: {
             name: true,
             isActive: true,
             template: { select: { logoUrl: true, hexBackgroundColor: true } },
-            notificationSettings: { select: { googleReviewUrl: true, googleFormUrl: true } }
+            notificationSettings: { select: { googleReviewUrl: true } }
           }
         }
       }
@@ -179,9 +218,6 @@ export class ReviewFeedbackService {
   }
 }
 
-const linksOf = (clinic: {
-  notificationSettings: { googleReviewUrl: string | null; googleFormUrl: string | null } | null;
-}) => ({
-  googleReviewUrl: clinic.notificationSettings?.googleReviewUrl ?? null,
-  googleFormUrl: clinic.notificationSettings?.googleFormUrl ?? null
+const linksOf = (clinic: { notificationSettings: { googleReviewUrl: string | null } | null }) => ({
+  googleReviewUrl: clinic.notificationSettings?.googleReviewUrl ?? null
 });

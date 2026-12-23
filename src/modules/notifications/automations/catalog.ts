@@ -11,7 +11,10 @@ export type TemplateVariable =
   | "birthday_gift"
   | "new_tier"
   | "benefits_summary"
-  | "feedback_link";
+  | "feedback_link"
+  | "reward_name"
+  | "expiry_date"
+  | "days_left";
 
 /** The member's own link to the rating page; filled per send, only while the page is on. */
 export const FEEDBACK_LINK_VARIABLE = "feedback_link" satisfies TemplateVariable;
@@ -32,7 +35,7 @@ export interface RatingPageDefinition {
 }
 
 /** A timing threshold a clinic can tune per automation. */
-export type TimingKey = "inactiveDays" | "minVisits" | "activeDays";
+export type TimingKey = "inactiveDays" | "minVisits" | "activeDays" | "daysBefore";
 
 export interface TimingField {
   key: TimingKey;
@@ -185,6 +188,35 @@ export const AUTOMATION_CATALOG: readonly AutomationDefinition[] = [
       enabled: true,
       header: "¡Enhorabuena! Has subido al nivel {new_tier} 🏆",
       body: "¡Felicidades, {first_name}! Has alcanzado el nivel {new_tier}. A partir de hoy disfrutas de ventajas exclusivas como: {benefits_summary}. ¡Gracias por confiar en nosotros!",
+      notify: true
+    }
+  },
+  {
+    event: AutomationEvent.REWARD_EXPIRING,
+    notificationType: NotificationType.REWARD_EXPIRING,
+    label: "Premio a punto de caducar",
+    description:
+      "Avisa a quien tiene un premio sin canjear unos días antes de que caduque, para que venga a por él.",
+    // Filled per member from their soonest-expiring unredeemed reward.
+    variables: ["first_name", "clinic_name", "reward_name", "expiry_date", "days_left"],
+    // About the member's own reward, like the bono reminder: not marketing.
+    marketing: false,
+    timing: [
+      {
+        key: "daysBefore",
+        label: "Avisar estos días antes de que caduque el premio",
+        unit: "días",
+        min: 1,
+        max: 60,
+        default: 7
+      }
+    ],
+    // Off until a clinic switches it on: shipping it must not start messaging every clinic's
+    // members on the next daily run.
+    defaults: {
+      enabled: false,
+      header: "¡Tu premio está a punto de caducar! ⏳",
+      body: "Hola {first_name}, tu premio «{reward_name}» en {clinic_name} caduca el {expiry_date}. ¡Reserva tu cita y canjéalo antes de que se pierda!",
       notify: true
     }
   }

@@ -4,9 +4,11 @@ import { describe, expect, it } from "vitest";
 import { errorHandler } from "../../src/common/middleware/error-handler";
 import { config } from "../../src/config/env";
 import {
+  MAX_COMMENT_LENGTH,
   feedbackLink,
   isFeedbackToken,
   newFeedbackToken,
+  normalizeComment,
   ratingOutcome
 } from "../../src/modules/review-feedback/review-feedback";
 import {
@@ -16,45 +18,53 @@ import {
 import { createReviewFeedbackRouter } from "../../src/routes/v1/review-feedback.route";
 
 const GOOGLE = "https://g.page/r/abc/review";
-const FORM = "https://forms.gle/abc";
-const LINKS = { googleReviewUrl: GOOGLE, googleFormUrl: FORM };
+const LINKS = { googleReviewUrl: GOOGLE };
 const TOKEN = "AbCdEf123_-x";
 const now = new Date("2026-12-05T10:00:00Z");
 
 describe("ratingOutcome", () => {
-  it("sends 4 and 5 stars on to Google", () => {
-    for (const rating of [4, 5]) {
+  it("asks 5 stars for a Google review, with no comment box", () => {
+    expect(ratingOutcome(5, LINKS)).toEqual({
+      rating: 5,
+      destination: "GOOGLE",
+      url: GOOGLE,
+      googleUrl: GOOGLE,
+      asksComment: false,
+      comment: null
+    });
+  });
+
+  it("asks 1 to 4 stars for a comment, keeping the quiet way to Google", () => {
+    for (const rating of [1, 2, 3, 4]) {
       expect(ratingOutcome(rating, LINKS)).toEqual({
         rating,
-        destination: "GOOGLE",
-        url: GOOGLE,
-        googleUrl: GOOGLE
+        destination: "NONE",
+        url: null,
+        googleUrl: GOOGLE,
+        asksComment: true,
+        comment: null
       });
     }
   });
 
-  it("sends 1 to 3 stars on to the clinic's form, keeping the way to Google", () => {
-    for (const rating of [1, 2, 3]) {
-      expect(ratingOutcome(rating, LINKS)).toEqual({
-        rating,
-        destination: "FORM",
-        url: FORM,
-        googleUrl: GOOGLE
-      });
-    }
+  it("carries the comment already left", () => {
+    expect(ratingOutcome(3, LINKS, "Muy bien")).toMatchObject({ comment: "Muy bien" });
   });
 
-  it("goes nowhere when the clinic has since cleared the link the stars lead to", () => {
-    expect(ratingOutcome(2, { ...LINKS, googleFormUrl: null })).toMatchObject({
+  it("asks nothing of Google when the clinic has since cleared its link", () => {
+    expect(ratingOutcome(5, { googleReviewUrl: null })).toMatchObject({
       destination: "NONE",
       url: null,
-      googleUrl: GOOGLE
+      googleUrl: null,
+      asksComment: false
     });
-    expect(ratingOutcome(5, { googleReviewUrl: null, googleFormUrl: FORM })).toMatchObject({
-      destination: "NONE",
-      url: null,
-      googleUrl: null
-    });
+  });
+});
+
+describe("normalizeComment", () => {
+  it("trims, unifies line endings and turns blank text into null", () => {
+    expect(normalizeComment("  Hola\r\nadiós  ")).toBe("Hola\nadiós");
+    expect(normalizeComment("   \n ")).toBeNull();
   });
 });
 
@@ -84,9 +94,10 @@ describe("the member's link", () => {
 const stub = (
   stored: {
     rating?: number | null;
+    comment?: string | null;
     isActive?: boolean;
     found?: boolean;
-    settings?: { googleReviewUrl: string | null; googleFormUrl: string | null } | null;
+    settings?: { googleReviewUrl: string | null } | null;
     rows?: Array<Record<string, unknown>>;
   } = {}
 ) => {
@@ -104,6 +115,7 @@ const stub = (
         return {
           id: "rf-1",
           rating: stored.rating ?? null,
+          comment: stored.comment ?? null,
           clinic: {
             name: "Clínica Sapphira",
             isActive: stored.isActive ?? true,
@@ -136,11 +148,13 @@ describe("ReviewFeedbackService", () => {
   });
 
   it("shows where the stars lead once the link was rated", async () => {
-    expect((await stub({ rating: 2 }).service.view(TOKEN)).outcome).toEqual({
+    expect((await stub({ rating: 2, comment: "Tardaron" }).service.view(TOKEN)).outcome).toEqual({
       rating: 2,
-      destination: "FORM",
-      url: FORM,
-      googleUrl: GOOGLE
+      destination: "NONE",
+      url: null,
+      googleUrl: GOOGLE,
+      asksComment: true,
+      comment: "Tardaron"
     });
   });
 
@@ -168,8 +182,33 @@ describe("ReviewFeedbackService", () => {
       rating: 1,
       destination: "NONE",
       url: null,
-      googleUrl: null
+      googleUrl: null,
+      asksComment: true,
+      comment: null
     });
+  });
+
+  it("saves a comment under 1 to 4 stars, and clears it when sent blank", async () => {
+    const { service, updates } = stub({ rating: 3 });
+
+    expect(await service.comment(TOKEN, "  La espera fue larga  ")).toMatchObject({
+      comment: "La espera fue larga"
+    });
+    await service.comment(TOKEN, "   ");
+
+    expect(updates).toEqual([
+      { where: { id: "rf-1" }, data: { comment: "La espera fue larga", commentedAt: now } },
+      { where: { id: "rf-1" }, data: { comment: null, commentedAt: null } }
+    ]);
+  });
+
+  it("refuses a comment on a link not rated yet, or rated 5 stars", async () => {
+    for (const rating of [null, 5]) {
+      const { service, updates } = stub({ rating });
+
+      await expect(service.comment(TOKEN, "Hola")).rejects.toMatchObject({ statusCode: 400 });
+      expect(updates).toEqual([]);
+    }
   });
 
   it("records each destination the first time only", async () => {
@@ -195,6 +234,7 @@ describe("ReviewFeedbackService", () => {
           createdAt: new Date("2026-12-04T10:00:00Z"),
           googleClickedAt: new Date("2026-12-04T18:00:05Z"),
           formClickedAt: null,
+          comment: null,
           member: { name: "Lucía Pérez" },
           visit: { occurredAt: new Date("2026-12-04T09:30:00Z") }
         },
@@ -206,6 +246,7 @@ describe("ReviewFeedbackService", () => {
           createdAt: new Date("2026-12-03T10:00:00Z"),
           googleClickedAt: null,
           formClickedAt: new Date("2026-12-03T12:00:04Z"),
+          comment: "Me hicieron esperar",
           member: { name: "Ana Ruiz" },
           visit: null
         }
@@ -228,7 +269,8 @@ describe("ReviewFeedbackService", () => {
         rating: 5,
         ratedAt: "2026-12-04T18:00:00.000Z",
         googleClicked: true,
-        formClicked: false
+        formClicked: false,
+        comment: null
       },
       {
         id: "rf-1",
@@ -238,7 +280,8 @@ describe("ReviewFeedbackService", () => {
         rating: 2,
         ratedAt: "2026-12-03T12:00:00.000Z",
         googleClicked: false,
-        formClicked: true
+        formClicked: true,
+        comment: "Me hicieron esperar"
       }
     ]);
     expect(nextCursor).toBeNull();
@@ -253,6 +296,7 @@ describe("ReviewFeedbackService", () => {
       createdAt: now,
       googleClickedAt: null,
       formClickedAt: null,
+      comment: null,
       member: { name: "Ana Ruiz" },
       visit: null
     });
@@ -322,6 +366,10 @@ const serve = async (
       feedback: {
         view: async (...args: unknown[]) => (calls.push({ method: "view", args }), {}),
         rate: async (...args: unknown[]) => (calls.push({ method: "rate", args }), rateAnswer),
+        comment: async (...args: unknown[]) => (
+          calls.push({ method: "comment", args }),
+          rateAnswer
+        ),
         click: async (...args: unknown[]) => void calls.push({ method: "click", args })
       } as never
     })
@@ -379,8 +427,29 @@ describe("the public rating page routes", () => {
     const res = await serve("POST", `/review-feedback/${TOKEN}/rating`, { rating: 5 });
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ rating: 5, destination: "GOOGLE", url: GOOGLE, googleUrl: GOOGLE });
+    expect(res.body).toEqual({
+      rating: 5,
+      destination: "GOOGLE",
+      url: GOOGLE,
+      googleUrl: GOOGLE,
+      asksComment: false,
+      comment: null
+    });
     expect(res.calls).toEqual([{ method: "rate", args: [TOKEN, 5] }]);
+  });
+
+  it("saves a comment of up to the longest kept, and refuses anything else", async () => {
+    const ok = await serve("POST", `/review-feedback/${TOKEN}/comment`, { comment: "Bien" });
+
+    expect(ok.status).toBe(200);
+    expect(ok.calls).toEqual([{ method: "comment", args: [TOKEN, "Bien"] }]);
+
+    for (const comment of ["x".repeat(MAX_COMMENT_LENGTH + 1), 5, null]) {
+      const res = await serve("POST", `/review-feedback/${TOKEN}/comment`, { comment });
+
+      expect(res.status).toBe(400);
+      expect(res.calls).toEqual([]);
+    }
   });
 
   it("refuses anything but a whole number of stars from 1 to 5", async () => {

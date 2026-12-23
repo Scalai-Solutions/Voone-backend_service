@@ -78,6 +78,7 @@ import { certificateStatus, isAppleWalletConfigured } from "../../config/apple-w
 import { DashboardService } from "../../modules/dashboard/dashboard.service";
 import { AutomationReportService } from "../../modules/notifications/automation-report.service";
 import { createDashboardRouter } from "./dashboard.route";
+import { PlatformMetricsService } from "../../modules/dashboard/platform-metrics.service";
 import { createAppleRefreshChannel } from "../../wallet/providers/apple/apple-refresh-channel.factory";
 import { createAppleWalletProvider } from "../../wallet/providers/apple/apple-wallet.provider";
 import { adminClinicsRouter } from "./admin-clinics.route";
@@ -265,7 +266,8 @@ v1Router.use(
           prisma,
           pointsService,
           undefined,
-          (visit) => notificationService.reviewRequests.notifyIfDue(visit),
+          // An hour later, not now: see REVIEW_REQUEST_DELAY_MS.
+          (visit) => notificationService.scheduleReviewRequest(visit),
           billing?.guard
         )
       : undefined,
@@ -501,7 +503,8 @@ v1Router.use(
         }
       },
       () => config.GOOGLE_WALLET_PUBLISHING_STATUS
-    )
+    ),
+    platformMetrics: new PlatformMetricsService(prisma)
   })
 );
 

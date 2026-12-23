@@ -17,6 +17,7 @@ import type {
   DispatchResult
 } from "../dispatch.service";
 import {
+  REVIEW_REQUEST_DELAY_MS,
   REVIEW_WINDOW_DAYS,
   ReviewRequestNotifier,
   ReviewRequestTrigger
@@ -26,8 +27,8 @@ import { DAY_MS, type ScheduledTrigger, type TriggerContext } from "./types";
 /**
  * EVT-005 with the clinic's rating page on. Instead of the original one-time message with the
  * Google link, the member gets their own link to Voone's rating page (/opina/<token>) after
- * every `ratingEveryVisits` visits, until they rate. The page then sends 4-5 stars on to Google
- * and 1-3 to the clinic's form.
+ * every `ratingEveryVisits` visits, until they rate. The page then asks 5 stars to leave a Google
+ * review (by a button) and 1-4 for a comment kept in Voone.
  *
  * The mode classes at the bottom decide which request runs. With the page off, which every
  * clinic is until it opts in, they hand over to the original ReviewRequestNotifier and
@@ -73,17 +74,14 @@ export const ratingPageSettings = async (
 };
 
 /**
- * Whether a request could go out at all: the dispatcher's own switches plus the form link.
- * Checked before any link is created, so a send that would be skipped creates nothing.
+ * Whether a request could go out at all: the dispatcher's own switches plus the Google link.
+ * Checked before any link is created, so a send that would be skipped creates nothing. The
+ * clinic's form link is no longer needed: 1-4 stars leave their comment in Voone.
  */
 const canSend = (
   settings: RatingPageSettings,
   automation: Pick<AutomationSetting, "enabled">
-): boolean =>
-  automation.enabled &&
-  settings.marketingEnabled &&
-  Boolean(settings.googleReviewUrl) &&
-  Boolean(settings.googleFormUrl);
+): boolean => automation.enabled && settings.marketingEnabled && Boolean(settings.googleReviewUrl);
 
 export interface RatingCandidate {
   memberId: string;
@@ -344,9 +342,12 @@ export class RatingPageTrigger {
         clinicId,
         voidedAt: null,
         occurredAt: { gte: new Date(now.getTime() - REVIEW_WINDOW_DAYS * DAY_MS) },
-        ...(settings.ratingPageEnabledAt
-          ? { createdAt: { gte: settings.ratingPageEnabledAt } }
-          : {})
+        createdAt: {
+          // Since the page was switched on, and not within the hour: a visit that recent is the
+          // delayed after-visit job's to ask (REVIEW_REQUEST_DELAY_MS).
+          ...(settings.ratingPageEnabledAt ? { gte: settings.ratingPageEnabledAt } : {}),
+          lte: new Date(now.getTime() - REVIEW_REQUEST_DELAY_MS)
+        }
       },
       select: { id: true, memberId: true }
     });

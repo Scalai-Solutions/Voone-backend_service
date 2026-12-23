@@ -11,6 +11,7 @@ import { createRequireEdge } from "../../common/middleware/require-edge";
 import { clientIp } from "../../common/utils/client-ip";
 import { config } from "../../config/env";
 import {
+  MAX_COMMENT_LENGTH,
   MAX_RATING,
   MIN_RATING,
   isFeedbackToken
@@ -21,10 +22,11 @@ import type {
 } from "../../modules/review-feedback/review-feedback.service";
 
 export interface ReviewFeedbackRouterDeps {
-  feedback: Pick<ReviewFeedbackService, "view" | "rate" | "click">;
+  feedback: Pick<ReviewFeedbackService, "view" | "rate" | "comment" | "click">;
 }
 
 const ratingSchema = z.object({ rating: z.number().int().min(MIN_RATING).max(MAX_RATING) });
+const commentSchema = z.object({ comment: z.string().max(MAX_COMMENT_LENGTH) });
 
 /** The token from the path, refused before any query when it is not one we could have made. */
 const tokenOf = (value: string): string => {
@@ -72,6 +74,23 @@ export const createReviewFeedbackRouter = (deps: ReviewFeedbackRouterDeps): Rout
       }
 
       res.json(await deps.feedback.rate(tokenOf(req.params.token), parsed.data.rating));
+    })
+  );
+
+  router.post(
+    "/review-feedback/:token/comment",
+    requireEdge,
+    limiter,
+    asyncHandler(async (req, res) => {
+      const parsed = commentSchema.safeParse(req.body);
+
+      if (!parsed.success) {
+        throw new ReviewFeedbackValidationError(
+          `Escribe un comentario de hasta ${MAX_COMMENT_LENGTH} caracteres`
+        );
+      }
+
+      res.json(await deps.feedback.comment(tokenOf(req.params.token), parsed.data.comment));
     })
   );
 

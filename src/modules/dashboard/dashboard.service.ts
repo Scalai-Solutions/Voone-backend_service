@@ -12,6 +12,7 @@ import {
 } from "../../common/utils/zoned-month";
 import { isProgrammeCentre, toPoints } from "../onboarding/runtime/points-unit";
 import { isDoublePointsPerk } from "../onboarding/runtime/rules";
+import { GOOGLE_MIN_RATING } from "../review-feedback/review-feedback";
 
 export interface TopClient {
   memberId: string;
@@ -53,6 +54,15 @@ export interface DashboardOverview {
   topClientsThisMonth: TopClient[];
   walletAdds: number;
   recentActivity: Array<{ id: string; label: string; date: string }>;
+  /** Referrals that count so far (the referred person has paid for a treatment), all time. */
+  referralsCounted: number;
+  /** Every referral recorded at sign-up, counted or still waiting for a first payment. */
+  referralsTotal: number;
+  /**
+   * 5-star ratings on the rating page that pressed its Google review button, all time: the
+   * clinic's count of people who went on to leave a 5-star Google review.
+   */
+  fiveStarGoogleClicks: number;
 }
 
 export interface WalletInfrastructure {
@@ -87,7 +97,7 @@ const OVERVIEW_QUERY_ROUND = 4;
  * and the dashboard died with a 500 while every one-at-a-time endpoint kept working. A round runs
  * on the connections the pool already has open, and the next round waits for them to idle.
  */
-const inRounds = async <T extends readonly unknown[]>(thunks: {
+export const inRounds = async <T extends readonly unknown[]>(thunks: {
   [K in keyof T]: () => Promise<T[K]>;
 }): Promise<T> => {
   const queue = thunks as unknown as Array<() => Promise<unknown>>;
@@ -156,7 +166,10 @@ export class DashboardService {
       redeemedProgramme,
       ledgerRedeemed,
       topSpenders,
-      programme
+      programme,
+      referralsCounted,
+      referralsTotal,
+      fiveStarGoogleClicks
     ] = await inRounds([
       () => this.prisma.member.count({ where: { clinicId, erasedAt: null } }),
 
@@ -247,7 +260,16 @@ export class DashboardService {
           take: TOP_CLIENTS
         }),
 
-      () => isProgrammeCentre(this.prisma, clinicId)
+      () => isProgrammeCentre(this.prisma, clinicId),
+
+      () => this.prisma.referral.count({ where: { clinicId, countedAt: { not: null } } }),
+
+      () => this.prisma.referral.count({ where: { clinicId } }),
+
+      () =>
+        this.prisma.reviewFeedback.count({
+          where: { clinicId, rating: GOOGLE_MIN_RATING, googleClickedAt: { not: null } }
+        })
     ]);
 
     const names = new Map(
@@ -288,7 +310,10 @@ export class DashboardService {
         // name — the ledger does not hold them.
         label: row.reason ?? row.kind,
         date: row.createdAt.toISOString().slice(0, 10)
-      }))
+      })),
+      referralsCounted,
+      referralsTotal,
+      fiveStarGoogleClicks
     };
   }
 

@@ -22,7 +22,8 @@ import {
   GoogleSaveCheckJob,
   NotificationJobQueue,
   NotificationService,
-  PointsCreditNotificationJob
+  PointsCreditNotificationJob,
+  ReviewRequestJob
 } from "./notification.service";
 
 export class InlineNotificationQueue implements NotificationJobQueue {
@@ -67,6 +68,15 @@ export class InlineNotificationQueue implements NotificationJobQueue {
       `google-save-check-${job.memberId}`,
       () => this.requiredService().processGoogleSaveCheck(job),
       { kind: "google-save-check" }
+    );
+  }
+
+  async enqueueReviewRequest(job: ReviewRequestJob, delayMs: number): Promise<void> {
+    this.runLater(
+      delayMs,
+      `review-request-${job.visitId}`,
+      () => this.requiredService().processReviewRequest(job),
+      { kind: "review-request" }
     );
   }
 

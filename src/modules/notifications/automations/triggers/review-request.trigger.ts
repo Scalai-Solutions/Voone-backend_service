@@ -10,6 +10,35 @@ import { DAY_MS, type ScheduledTrigger, type TriggerContext } from "./types";
 export const REVIEW_WINDOW_DAYS = 7;
 
 /**
+ * How long after the visit the review request goes out (the after-visit send is a delayed job).
+ * Sent straight away it arrived together with the visit's points message, and an iPhone shows
+ * only one of two Apple Wallet updates that land at the same moment, so the review request was
+ * lost (client request 2026-12-23). The daily catch-up leaves visits younger than this to that
+ * delayed job, so it cannot send ahead of it.
+ */
+export const REVIEW_REQUEST_DELAY_MS = 60 * 60 * 1_000;
+
+/** Members with a visit recorded less than REVIEW_REQUEST_DELAY_MS ago: their delayed job is pending. */
+export const membersWithPendingReviewJob = async (
+  prisma: PrismaClient,
+  clinicId: string,
+  now: Date
+): Promise<Set<string>> =>
+  new Set(
+    (
+      await prisma.paidVisit.findMany({
+        where: {
+          clinicId,
+          voidedAt: null,
+          createdAt: { gt: new Date(now.getTime() - REVIEW_REQUEST_DELAY_MS) }
+        },
+        select: { memberId: true },
+        distinct: ["memberId"]
+      })
+    ).map((visit) => visit.memberId)
+  );
+
+/**
  * Of `memberIds`, those with at least `minVisits` visits (the clinic's setting) who were never
  * asked for a review. Shared by the instant send after a visit and the daily catch-up, so both
  * apply the same rule.
@@ -44,9 +73,9 @@ export const membersDueForReview = async (
 };
 
 /**
- * EVT-005, sent as soon as the visit that reaches the clinic's `minVisits` (2nd by default) is
- * recorded, whatever it
- * earned (a 0 € visit queues no points credit). Without this the request waited for the next
+ * EVT-005, sent REVIEW_REQUEST_DELAY_MS after the visit that reaches the clinic's `minVisits`
+ * (2nd by default) is recorded (a delayed job runs this), whatever it earned (a 0 € visit queues
+ * no points credit). Without this the request waited for the next
  * daily dispatcher run. One request per member, ever: the key is the
  * member, and the eligibility check skips anyone already asked by either path.
  */
@@ -110,11 +139,14 @@ export class ReviewRequestTrigger implements ScheduledTrigger {
 
     if (recent.length === 0) return [];
 
+    // A member who came in within the hour is the delayed after-visit job's to ask.
+    const pending = await membersWithPendingReviewJob(this.prisma, clinicId, now);
+
     return (
       await membersDueForReview(
         this.prisma,
         clinicId,
-        recent.map((visit) => visit.memberId),
+        recent.map((visit) => visit.memberId).filter((memberId) => !pending.has(memberId)),
         timingValue(this.event, setting.timing, "minVisits")
       )
     ).map((memberId) => ({ memberId }));

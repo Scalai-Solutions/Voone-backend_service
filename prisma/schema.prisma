@@ -474,6 +474,8 @@ enum NotificationType {
   REVIEW_REQUEST
   /// Monthly nudge to share the referral code.
   REFERRAL_PROMO
+  /// A member's unredeemed reward is about to expire (the clinic's daysBefore, 7 by default).
+  REWARD_EXPIRING
 }
 
 /// The automated, template-driven messages. One ClinicAutomation row per clinic and event holds
@@ -484,6 +486,7 @@ enum AutomationEvent {
   REVIEW_REQUEST
   REFERRAL_PROMO
   TIER_UPGRADE
+  REWARD_EXPIRING
 }
 
 enum NotificationStatus {
@@ -578,12 +581,13 @@ model ClinicNotificationSettings {
   /// one cannot be switched on before then.
   googleReviewUrl     String?
   /// Review requests link to Voone's rating page (/opina/<token>) instead of straight to Google:
-  /// 4-5 stars go on to googleReviewUrl, 1-3 to googleFormUrl. Off for every clinic until it opts
-  /// in; while off, the request is the original one-time message with the Google link.
+  /// 5 stars are asked to go on to googleReviewUrl; 1-4 leave a comment in Voone. Off for every
+  /// clinic until it opts in; while off, the request is the original one-time message with the Google link.
   ratingPageEnabled   Boolean              @default(false)
   /// With the rating page on, ask after every this-many visits until the member rates.
   ratingEveryVisits   Int                  @default(3)
-  /// The clinic's own feedback form (e.g. a Google Form) that 1-3 star ratings are sent on to.
+  /// The clinic's own feedback form (e.g. a Google Form) that 1-3 star ratings used to be sent on
+  /// to. No longer used by the page (comments are kept in Voone); kept so nothing saved is lost.
   googleFormUrl       String?
   /// When the rating page was last switched on. The daily catch-up only looks at visits recorded
   /// since then, so switching it on does not message everyone who came in last week.
@@ -656,8 +660,13 @@ model ReviewFeedback {
   ratedAt         DateTime?
   /// First time the page sent the customer on to the clinic's Google review link.
   googleClickedAt DateTime?
-  /// First time the page sent the customer on to the clinic's own form.
+  /// First time the page sent the customer on to the clinic's own form (before comments
+  /// replaced the form; kept for the ratings recorded then).
   formClickedAt   DateTime?
+  /// What the customer wrote on the page (1-4 stars), kept in Voone for the clinic's Opiniones.
+  comment         String?
+  /// When the comment was last saved.
+  commentedAt     DateTime?
   createdAt       DateTime   @default(now())
   updatedAt       DateTime   @updatedAt
 
