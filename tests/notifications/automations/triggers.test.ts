@@ -10,6 +10,11 @@ import { BirthdayTrigger } from "../../../src/modules/notifications/automations/
 import { BonoInactiveTrigger } from "../../../src/modules/notifications/automations/triggers/bono-inactive.trigger";
 import { ReferralPromoTrigger } from "../../../src/modules/notifications/automations/triggers/referral-promo.trigger";
 import {
+  RewardExpiringTrigger,
+  daysLeft,
+  formatExpiryDate
+} from "../../../src/modules/notifications/automations/triggers/reward-expiring.trigger";
+import {
   ReviewRequestNotifier,
   ReviewRequestTrigger
 } from "../../../src/modules/notifications/automations/triggers/review-request.trigger";
@@ -403,5 +408,116 @@ describe("ReferralPromoTrigger", () => {
     };
 
     expect(await new ReferralPromoTrigger(prisma as never, 1).findRecipients(ctx)).toEqual([]);
+  });
+});
+
+describe("RewardExpiringTrigger", () => {
+  const ctx = ctxFor("REWARD_EXPIRING");
+  const inDays = (days: number) => new Date(now.getTime() + days * DAY);
+  const reward = (memberId: string, title: string, expiresInDays: number, issuedDaysAgo = 60) => ({
+    memberId,
+    title,
+    issuedAt: daysAgo(issuedDaysAgo),
+    expiresAt: inDays(expiresInDays)
+  });
+  /** The stored rewards and reminders, recording what the trigger asked for. */
+  const build = (
+    rewards: ReturnType<typeof reward>[],
+    reminders: Array<{ memberId: string; createdAt: Date }> = []
+  ) => {
+    const rewardArgs: Array<{ where: Record<string, unknown> }> = [];
+    const trigger = new RewardExpiringTrigger({
+      memberReward: {
+        findMany: async (args: { where: Record<string, unknown> }) => {
+          rewardArgs.push(args);
+          // As Postgres would answer the window query: soonest first.
+          return [...rewards].sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime());
+        }
+      },
+      notificationDelivery: {
+        findMany: async () =>
+          reminders.map(({ memberId, createdAt }) => ({ memberId, notification: { createdAt } }))
+      }
+    } as never);
+
+    return { trigger, rewardArgs };
+  };
+
+  it("looks for unredeemed rewards expiring within the clinic's days, 7 by default", async () => {
+    const { trigger, rewardArgs } = build([]);
+
+    expect(await trigger.findRecipients(ctx)).toEqual([]);
+    expect(rewardArgs[0].where).toMatchObject({
+      clinicId: "c1",
+      redeemedAt: null,
+      expiresAt: { gt: now, lte: inDays(7) },
+      member: { erasedAt: null }
+    });
+  });
+
+  it("uses the clinic's own number of days", async () => {
+    const { trigger, rewardArgs } = build([]);
+
+    await trigger.findRecipients(ctxFor("REWARD_EXPIRING", { daysBefore: 3 }));
+
+    expect(rewardArgs[0].where).toMatchObject({ expiresAt: { gt: now, lte: inDays(3) } });
+  });
+
+  it("names the member's soonest reward, with its date and the days left", async () => {
+    const { trigger } = build([reward("m1", "Limpieza facial", 6), reward("m1", "Peeling", 2)]);
+
+    expect(await trigger.findRecipients(ctx)).toEqual([
+      {
+        memberId: "m1",
+        values: {
+          reward_name: "Peeling",
+          expiry_date: formatExpiryDate(inDays(2)),
+          days_left: "2"
+        }
+      }
+    ]);
+  });
+
+  it("asks once per reward: a reminder since it became due covers it", async () => {
+    const { trigger } = build(
+      [reward("asked", "Peeling", 5), reward("new", "Peeling", 5)],
+      // 5 days left of a 7-day window: due since 2 days ago; reminded yesterday.
+      [{ memberId: "asked", createdAt: daysAgo(1) }]
+    );
+
+    expect((await trigger.findRecipients(ctx)).map((r) => r.memberId)).toEqual(["new"]);
+  });
+
+  it("does not count a reminder from before the reward became due", async () => {
+    const { trigger } = build(
+      // Due since 2 days ago; the only reminder (for an older reward) is from 10 days ago.
+      [reward("m1", "Peeling", 5)],
+      [{ memberId: "m1", createdAt: daysAgo(10) }]
+    );
+
+    expect((await trigger.findRecipients(ctx)).map((r) => r.memberId)).toEqual(["m1"]);
+  });
+
+  it("counts a reward issued inside the window as due from the day it was issued", async () => {
+    const { trigger } = build(
+      // Expires in 3 days but was issued yesterday; a reminder from 2 days ago predates it.
+      [reward("m1", "Peeling", 3, 1)],
+      [{ memberId: "m1", createdAt: daysAgo(2) }]
+    );
+
+    expect((await trigger.findRecipients(ctx)).map((r) => r.memberId)).toEqual(["m1"]);
+  });
+});
+
+describe("expiry values", () => {
+  it("rounds the days left up, and never says 0", () => {
+    expect(daysLeft(new Date(now.getTime() + 30 * 3_600_000), now)).toBe(2);
+    expect(daysLeft(new Date(now.getTime() + DAY), now)).toBe(1);
+    expect(daysLeft(new Date(now.getTime() + 60_000), now)).toBe(1);
+  });
+
+  it("writes the date the Spanish way, in the clinic's time zone", () => {
+    // 23:30 UTC on 14 January is already 15 January in Madrid.
+    expect(formatExpiryDate(new Date("2027-01-14T23:30:00Z"))).toBe("15 de enero");
   });
 });

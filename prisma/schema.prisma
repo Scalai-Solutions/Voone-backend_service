@@ -474,6 +474,8 @@ enum NotificationType {
   REVIEW_REQUEST
   /// Monthly nudge to share the referral code.
   REFERRAL_PROMO
+  /// A member's unredeemed reward is about to expire (the clinic's daysBefore, 7 by default).
+  REWARD_EXPIRING
 }
 
 /// The automated, template-driven messages. One ClinicAutomation row per clinic and event holds
@@ -484,6 +486,7 @@ enum AutomationEvent {
   REVIEW_REQUEST
   REFERRAL_PROMO
   TIER_UPGRADE
+  REWARD_EXPIRING
 }
 
 enum NotificationStatus {
