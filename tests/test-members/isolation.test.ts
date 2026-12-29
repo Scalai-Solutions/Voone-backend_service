@@ -24,6 +24,11 @@ import { providerCalls } from "./isolation-fakes";
  *
  * Figures over the whole platform are compared inside one RepeatableRead transaction, with and
  * without the test members, because other test files write to the same database in parallel.
+ *
+ * Not covered:
+ *   - the send history, GET /clinics/:id/notifications: it lists sends that reached only test
+ *     members, with nothing to say so. A list, not a figure, so it is left out of the snapshot;
+ *   - `usesDefaults` in the automation report (see where S0 is taken).
  */
 const KEY = vi.hoisted(() => {
   // dotenv never overrides a variable that is already set, even to "": this keeps a developer's
@@ -56,6 +61,10 @@ vi.mock("../../src/config/env", async (importOriginal) => {
       CARD_REDEMPTION_SECRET: SECRET,
       WALLET_SYNC_MODE: "inline",
       BONO_REMINDER_CRON_ENABLED: true,
+      // Never the day of this file's daily run (TICK_AT), whatever today is: the monthly referral
+      // message would otherwise join the run one day a month.
+      REFERRAL_PUSH_DAY_OF_MONTH:
+        (new Date(Date.now() + 2 * 60 * 60 * 1_000).getUTCDate() % 28) + 1,
       APPLE_PASS_WEB_SERVICE_URL: "https://wallet.isolation.test/api",
       GOOGLE_WALLET_PUBLISHING_STATUS: "demo",
       GOOGLE_WALLET_CALLBACK_URL: undefined,
@@ -817,6 +826,8 @@ const lower = (name: string) => name.charAt(0).toLowerCase() + name.slice(1);
 /**
  * Audit rows of the SECOND daily run of the day (see the test that makes them). Running one day
  * twice is this file's device: the app logs a re-run whenever it created a delivery, whoever for.
+ * Left out of the comparison with S0, so that test checks exactly which rows they are and what
+ * each one counts.
  */
 const rerunAudits = new Set<string>();
 
@@ -1120,6 +1131,9 @@ beforeAll(async () => {
 
   // Reading a clinic's notification settings creates the row the first time: read once before S0,
   // so S0 is a state the reads themselves no longer change.
+  // KNOWN EXCLUSION: this hides the automation report's `usesDefaults`, an admin label that is
+  // true while a clinic has no settings row. A test member's first points credit creates the row
+  // too, and so can turn the label false. Nothing in this file would show it.
   await snapshot();
   S0 = await snapshot();
   phaseStart = providerCalls.length;
@@ -1442,13 +1456,24 @@ describe("test members do everything a client does", () => {
       (
         await db.notificationAuditLog.findMany({
           where: { clinicId: club.id },
-          select: { id: true }
+          select: { id: true, action: true, recipientCount: true },
+          orderBy: { action: "asc" }
         })
-      ).map((row) => row.id);
-    const logged = new Set(await audits());
+      ).filter((row) => !logged.has(row.id));
+    const logged = new Set<string>();
 
+    for (const { id } of await audits()) logged.add(id);
     await dailyRun(club.id);
-    for (const id of await audits()) if (!logged.has(id)) rerunAudits.add(id);
+
+    const rerun = await audits();
+
+    // Real recipients only, though Tina is in both. Bea's birthday is found again; Carla is not
+    // reminded twice of one idle bono, so that run was for Tina alone.
+    expect(rerun.map(({ action, recipientCount }) => [action, recipientCount])).toEqual([
+      ["BIRTHDAY_CREATED", 1],
+      ["BONO_INACTIVE_CREATED", 0]
+    ]);
+    for (const { id } of rerun) rerunAudits.add(id);
     for (const type of ["BIRTHDAY", "BONO_REMINDER"] as const) {
       expect(
         await db.notificationDelivery.count({
@@ -1537,7 +1562,10 @@ describe("S1: nothing of it counts", () => {
         )
         .sort();
 
-    // Every part measured, and every single figure of the clinic's own dashboard.
+    // Every field of the clinic's own dashboard moves. Elsewhere only the top-level keys are
+    // compared, so a part moves when any one figure in it does: `communications` through `sent`
+    // and the refresh status through `eligible`, which proves nothing about `broadcasts` or
+    // `failedSince`.
     expect(changed(before, after)).toEqual(Object.keys(before).sort());
     expect(changed(before.clinicOverview, after.clinicOverview)).toEqual(
       Object.keys(before.clinicOverview).sort()
@@ -1573,12 +1601,19 @@ describe("S1: nothing of it counts", () => {
     const calls = providerCalls.slice(phaseStart);
     const named = new Set<string>();
 
+    // Issuing a card names the clinic's template and class, and reaches nobody else. Any other
+    // call on the class (a message, a location, a redesign) reaches every client's card at once,
+    // and leaves no delivery row to find below.
+    const mayNameClass = new Set(["provision", "issue"]);
+
     for (const { ids, provider, op } of calls) {
       for (const id of ids) {
         const member = id.match(/^(?:voone-member-|issuer\.member_)(.+)$/)?.[1] ?? id;
 
-        // A template or its Google class is the clinic's own and names nobody.
-        if ([club.templateId, manual.templateId].some((own) => id.endsWith(own))) continue;
+        if ([club.templateId, manual.templateId].some((own) => id.endsWith(own))) {
+          expect(mayNameClass.has(op), `${provider} ${op} on the whole class ${id}`).toBe(true);
+          continue;
+        }
         expect(testers.has(member), `${provider} ${op} ${id}`).toBe(true);
         named.add(member);
       }
