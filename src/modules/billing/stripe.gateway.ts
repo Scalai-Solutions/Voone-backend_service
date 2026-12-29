@@ -2,12 +2,18 @@ import type { BillingInterval } from "@prisma/client";
 import Stripe from "stripe";
 
 import type { BillingSettings } from "./billing.config";
-import { BillingEventUnreadableError, BillingSignatureError } from "./billing.errors";
+import {
+  BillingEventUnreadableError,
+  BillingSignatureError,
+  PortalNotConfiguredError
+} from "./billing.errors";
 import type { BillingGateway } from "./billing.gateway";
 import type {
   BillingEvent,
   CreateCheckoutInput,
   CreatePortalInput,
+  GlobalPrices,
+  PaidInvoice,
   SubscriptionSnapshot
 } from "./billing.types";
 
@@ -24,7 +30,14 @@ export interface StripeApi {
       create(params: Stripe.BillingPortal.SessionCreateParams): Promise<{ url: string }>;
     };
   };
-  subscriptions: { retrieve(id: string): Promise<unknown> };
+  prices: { retrieve(id: string): Promise<unknown> };
+  invoices: {
+    list(params: Stripe.InvoiceListParams): Promise<{ data: unknown[]; has_more: boolean }>;
+  };
+  subscriptions: {
+    retrieve(id: string): Promise<unknown>;
+    update(id: string, params: Stripe.SubscriptionUpdateParams): Promise<unknown>;
+  };
 }
 
 type Raw = Record<string, unknown>;
@@ -55,6 +68,11 @@ const STATE: Record<string, SubscriptionSnapshot["state"]> = {
 };
 
 const INTERVAL: Record<string, BillingInterval> = { month: "MONTH", year: "YEAR" };
+
+const STRIPE_INTERVAL: Record<BillingInterval, "month" | "year"> = { MONTH: "month", YEAR: "year" };
+
+/** Every amount is EUR cents. */
+const CURRENCY = "eur";
 
 /**
  * Stripe moved a subscription's period end onto its items in newer API versions, so both places
@@ -89,6 +107,61 @@ const invoiceSubscriptionId = (invoice: Raw): string | null => {
   return idOf(invoice.subscription) ?? idOf(details.subscription) ?? null;
 };
 
+const firstOf = (value: unknown): Raw => {
+  const data = isRaw(value) && Array.isArray(value.data) ? value.data : [];
+
+  return isRaw(data[0]) ? data[0] : {};
+};
+
+/**
+ * The IVA on an invoice. Newer API versions list it in `total_taxes`, older ones in a flat `tax`,
+ * so both are read and the first that is present wins.
+ */
+const invoiceTaxCents = (invoice: Raw): number => {
+  if (Array.isArray(invoice.total_taxes)) {
+    return invoice.total_taxes.reduce<number>(
+      (sum, tax) => sum + (isRaw(tax) && typeof tax.amount === "number" ? tax.amount : 0),
+      0
+    );
+  }
+
+  return typeof invoice.tax === "number" ? invoice.tax : 0;
+};
+
+/**
+ * A paid invoice as Voone records it, or null when nothing was paid: a zero-amount invoice (a
+ * trial, a full credit) is not a payment. The billing period is the subscription line's own period
+ * when Stripe gives it, else the invoice's.
+ */
+export const toPaidInvoice = (value: unknown): PaidInvoice | null => {
+  if (!isRaw(value)) return null;
+
+  const amountPaidCents = value.amount_paid;
+
+  if (typeof amountPaidCents !== "number" || amountPaidCents <= 0) return null;
+
+  const invoiceId = text(value.id);
+  const transitions = isRaw(value.status_transitions) ? value.status_transitions : {};
+  const paidAt = seconds(transitions.paid_at) ?? seconds(value.created);
+
+  if (!invoiceId || !paidAt) throw new Error("Stripe devolvió una factura pagada ilegible.");
+
+  const linePeriod = firstOf(value.lines).period;
+  const period = isRaw(linePeriod) ? linePeriod : {};
+
+  return {
+    invoiceId,
+    number: text(value.number) ?? null,
+    amountPaidCents,
+    taxCents: invoiceTaxCents(value),
+    currency: text(value.currency) ?? CURRENCY,
+    paidAt,
+    periodStart: seconds(period.start) ?? seconds(value.period_start),
+    periodEnd: seconds(period.end) ?? seconds(value.period_end),
+    hostedInvoiceUrl: text(value.hosted_invoice_url) ?? null
+  };
+};
+
 export class StripeGateway implements BillingGateway {
   private readonly webhooks: Stripe["webhooks"];
 
@@ -101,6 +174,18 @@ export class StripeGateway implements BillingGateway {
   }
 
   async createCheckout(input: CreateCheckoutInput): Promise<{ url: string }> {
+    // Only a clinic with its own amount needs the product; the rest are sent exactly as before.
+    const price: Stripe.Checkout.SessionCreateParams.LineItem =
+      input.customAmountCents === undefined
+        ? { price: this.settings.prices[input.interval] }
+        : {
+            price_data: {
+              currency: CURRENCY,
+              product: (await this.globalPrice(input.interval)).productId,
+              unit_amount: input.customAmountCents,
+              recurring: { interval: STRIPE_INTERVAL[input.interval] }
+            }
+          };
     const session = await this.api.checkout.sessions.create({
       mode: "subscription",
       // Card first: it confirms in seconds, so the programme can start. SEPA is added later by
@@ -108,7 +193,7 @@ export class StripeGateway implements BillingGateway {
       allowed_payment_method_types: ["card"],
       line_items: [
         {
-          price: this.settings.prices[input.interval],
+          ...price,
           quantity: 1,
           tax_rates: [this.settings.taxRateId]
         }
@@ -142,13 +227,18 @@ export class StripeGateway implements BillingGateway {
   }
 
   async createPortalSession(input: CreatePortalInput): Promise<{ url: string }> {
+    // A clinic on its own price must not switch plan: that would drop it onto a standard price.
+    const configuration = input.allowPlanSwitch
+      ? this.settings.portalConfigurationId
+      : this.settings.portalConfigurationCustomId;
+
+    if (!input.allowPlanSwitch && !configuration) throw new PortalNotConfiguredError();
+
     const session = await this.api.billingPortal.sessions.create({
       customer: input.customerId,
       return_url: input.returnUrl,
       // Explicit, so the portal always has the options Voone chose and never the account default.
-      ...(this.settings.portalConfigurationId
-        ? { configuration: this.settings.portalConfigurationId }
-        : {})
+      ...(configuration ? { configuration } : {})
     });
 
     return { url: session.url };
@@ -156,6 +246,94 @@ export class StripeGateway implements BillingGateway {
 
   async getSubscription(subscriptionId: string): Promise<SubscriptionSnapshot> {
     return toSubscriptionSnapshot(await this.api.subscriptions.retrieve(subscriptionId));
+  }
+
+  async listPaidInvoices(
+    customerId: string
+  ): Promise<Array<PaidInvoice & { subscriptionId: string | null }>> {
+    const found: Array<PaidInvoice & { subscriptionId: string | null }> = [];
+    let startingAfter: string | undefined;
+
+    for (;;) {
+      const page = await this.api.invoices.list({
+        customer: customerId,
+        status: "paid",
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {})
+      });
+
+      for (const raw of page.data) {
+        const invoice = toPaidInvoice(raw);
+
+        if (invoice) {
+          found.push({
+            ...invoice,
+            subscriptionId: isRaw(raw) ? invoiceSubscriptionId(raw) : null
+          });
+        }
+      }
+
+      const last = page.data[page.data.length - 1];
+      const lastId = isRaw(last) ? text(last.id) : undefined;
+
+      if (!page.has_more || !lastId) return found;
+
+      startingAfter = lastId;
+    }
+  }
+
+  /** Not cached here: the service decides how long a price may be remembered. */
+  async getGlobalPrices(): Promise<GlobalPrices> {
+    const [month, year] = await Promise.all([this.globalPrice("MONTH"), this.globalPrice("YEAR")]);
+
+    return {
+      productId: month.productId,
+      amountCents: { MONTH: month.amountCents, YEAR: year.amountCents }
+    };
+  }
+
+  async updateSubscriptionPrice(input: {
+    subscriptionId: string;
+    interval: BillingInterval;
+    amountCents: number | null;
+  }): Promise<void> {
+    const subscription = await this.api.subscriptions.retrieve(input.subscriptionId);
+    const itemId = isRaw(subscription) ? text(firstOf(subscription.items).id) : undefined;
+
+    if (!itemId)
+      throw new Error("Stripe devolvió una suscripción sin ningún elemento que cambiar.");
+
+    const price: Stripe.SubscriptionUpdateParams.Item =
+      input.amountCents === null
+        ? { price: this.settings.prices[input.interval] }
+        : {
+            price_data: {
+              currency: CURRENCY,
+              product: (await this.globalPrice(input.interval)).productId,
+              unit_amount: input.amountCents,
+              recurring: { interval: STRIPE_INTERVAL[input.interval] }
+            }
+          };
+
+    await this.api.subscriptions.update(input.subscriptionId, {
+      items: [{ id: itemId, ...price, tax_rates: [this.settings.taxRateId] }],
+      // Nothing is credited or charged now: the new amount starts at the next renewal.
+      proration_behavior: "none"
+    });
+  }
+
+  private async globalPrice(
+    interval: BillingInterval
+  ): Promise<{ productId: string; amountCents: number }> {
+    const price = await this.api.prices.retrieve(this.settings.prices[interval]);
+    const productId = isRaw(price) ? idOf(price.product) : undefined;
+    const amountCents = isRaw(price) ? price.unit_amount : undefined;
+
+    if (!productId || typeof amountCents !== "number") {
+      throw new Error("Stripe devolvió un precio sin producto o sin importe fijo.");
+    }
+
+    return { productId, amountCents };
   }
 
   verifyWebhook(rawBody: Buffer, signature: string | undefined): BillingEvent {
@@ -214,11 +392,18 @@ export class StripeGateway implements BillingGateway {
 
         if (!customerId) return { ...base, type: "ignored", stripeType: event.type };
 
+        const subscriptionId = invoiceSubscriptionId(raw);
+
+        if (event.type === "invoice.payment_failed") {
+          return { ...base, type: event.type, customerId, subscriptionId };
+        }
+
         return {
           ...base,
           type: event.type,
           customerId,
-          subscriptionId: invoiceSubscriptionId(raw)
+          subscriptionId,
+          invoice: toPaidInvoice(raw)
         };
       }
 

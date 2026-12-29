@@ -111,7 +111,9 @@ export class BillingService {
 
     return this.gateway.createPortalSession({
       customerId: billing.stripeCustomerId,
-      returnUrl: `${this.options.frontendUrl}/dashboard`
+      returnUrl: `${this.options.frontendUrl}/dashboard`,
+      // Placeholder until the per-clinic rule lands.
+      allowPlanSwitch: true
     });
   }
 

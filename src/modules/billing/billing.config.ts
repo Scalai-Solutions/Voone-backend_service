@@ -8,6 +8,7 @@ export interface BillingEnv {
   STRIPE_PRICE_YEARLY?: string;
   STRIPE_TAX_RATE_ES_21?: string;
   STRIPE_PORTAL_CONFIGURATION?: string;
+  STRIPE_PORTAL_CONFIGURATION_CUSTOM?: string;
 }
 
 export interface BillingSettings {
@@ -16,6 +17,8 @@ export interface BillingSettings {
   prices: Record<BillingInterval, string>;
   taxRateId: string;
   portalConfigurationId?: string;
+  /** The portal configuration without plan switching, for clinics on their own price. */
+  portalConfigurationCustomId?: string;
 }
 
 /**
@@ -39,6 +42,7 @@ export const billingSettings = (env: BillingEnv): BillingSettings | null => {
     webhookSecret,
     prices: { MONTH: monthly, YEAR: yearly },
     taxRateId,
-    portalConfigurationId: env.STRIPE_PORTAL_CONFIGURATION
+    portalConfigurationId: env.STRIPE_PORTAL_CONFIGURATION,
+    portalConfigurationCustomId: env.STRIPE_PORTAL_CONFIGURATION_CUSTOM
   };
 };

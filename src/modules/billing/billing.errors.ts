@@ -19,6 +19,18 @@ export class BillingNotConfiguredError extends AppError {
   }
 }
 
+/** A clinic on its own price needs the portal without plan switching, and none is configured. */
+export class PortalNotConfiguredError extends AppError {
+  constructor() {
+    super("El portal de facturación para precios personalizados no está configurado.", {
+      statusCode: 503,
+      code: "BILLING_PORTAL_NOT_CONFIGURED",
+      expose: true,
+      logged: true
+    });
+  }
+}
+
 /** A webhook whose signature did not verify. Never exposes why. */
 export class BillingSignatureError extends AppError {
   constructor(cause?: unknown) {

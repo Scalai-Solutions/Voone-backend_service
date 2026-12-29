@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   BillingEventUnreadableError,
-  BillingSignatureError
+  BillingSignatureError,
+  PortalNotConfiguredError
 } from "../../src/modules/billing/billing.errors";
 import { StripeGateway } from "../../src/modules/billing/stripe.gateway";
 import type { BillingSettings } from "../../src/modules/billing/billing.config";
@@ -13,7 +14,8 @@ const SETTINGS: BillingSettings = {
   webhookSecret: "whsec_test_secret",
   prices: { MONTH: "price_month", YEAR: "price_year" },
   taxRateId: "txr_iva21",
-  portalConfigurationId: "bpc_portal"
+  portalConfigurationId: "bpc_portal",
+  portalConfigurationCustomId: "bpc_custom"
 };
 
 const stripe = new Stripe(SETTINGS.secretKey);
@@ -314,7 +316,8 @@ describe("StripeGateway.createPortalSession", () => {
 
     const result = await new StripeGateway(SETTINGS, client as never).createPortalSession({
       customerId: "cus_1",
-      returnUrl: "https://voone.es/dashboard"
+      returnUrl: "https://voone.es/dashboard",
+      allowPlanSwitch: true
     });
 
     expect(result.url).toBe("https://billing.stripe.test/p/session");
@@ -354,5 +357,418 @@ describe("StripeGateway.getSubscription", () => {
       currentPeriodEnd: new Date(1_798_000_000 * 1000),
       clinicId: "clinic-1"
     });
+  });
+});
+
+/** A StripeApi stand-in that records every call and answers from what a test put in `answers`. */
+const recordingApi = (
+  answers: {
+    prices?: Record<string, unknown>;
+    subscriptions?: Record<string, unknown>;
+    invoicePages?: Array<{ data: unknown[]; has_more: boolean }>;
+  } = {}
+) => {
+  const calls = {
+    checkout: [] as Array<Record<string, unknown>>,
+    portal: [] as Array<Record<string, unknown>>,
+    priceRetrieves: [] as string[],
+    subscriptionRetrieves: [] as string[],
+    subscriptionUpdates: [] as Array<{ id: string; params: Record<string, unknown> }>,
+    invoiceLists: [] as Array<Record<string, unknown>>
+  };
+  const pages = [...(answers.invoicePages ?? [])];
+  const api = {
+    checkout: {
+      sessions: {
+        create: async (params: Record<string, unknown>) => {
+          calls.checkout.push(params);
+
+          return { url: "https://checkout.stripe.test/c/pay_1" };
+        }
+      }
+    },
+    billingPortal: {
+      sessions: {
+        create: async (params: Record<string, unknown>) => {
+          calls.portal.push(params);
+
+          return { url: "https://billing.stripe.test/p/session" };
+        }
+      }
+    },
+    prices: {
+      retrieve: async (id: string) => {
+        calls.priceRetrieves.push(id);
+
+        return answers.prices?.[id];
+      }
+    },
+    subscriptions: {
+      retrieve: async (id: string) => {
+        calls.subscriptionRetrieves.push(id);
+
+        return answers.subscriptions?.[id];
+      },
+      update: async (id: string, params: Record<string, unknown>) => {
+        calls.subscriptionUpdates.push({ id, params });
+
+        return {};
+      }
+    },
+    invoices: {
+      list: async (params: Record<string, unknown>) => {
+        calls.invoiceLists.push(params);
+
+        return pages.shift() ?? { data: [], has_more: false };
+      }
+    }
+  };
+
+  return { api, calls };
+};
+
+const GLOBAL_PRICES = {
+  price_month: { id: "price_month", unit_amount: 4900, product: "prod_voone" },
+  price_year: { id: "price_year", unit_amount: 49000, product: { id: "prod_voone" } }
+};
+
+const CHECKOUT_INPUT = {
+  clinicId: "clinic-1",
+  inviteId: "invite-1",
+  interval: "MONTH" as const,
+  customerEmail: "pagos@clinica.test",
+  successUrl: "https://voone.es/pago/exito",
+  cancelUrl: "https://voone.es/pago/cancelado"
+};
+
+describe("StripeGateway.createCheckout with a per-clinic amount", () => {
+  it("checkout without a custom amount sends the global price id and no price_data", async () => {
+    const { api, calls } = recordingApi({ prices: GLOBAL_PRICES });
+
+    await new StripeGateway(SETTINGS, api as never).createCheckout(CHECKOUT_INPUT);
+
+    expect(calls.checkout[0]?.line_items).toEqual([
+      { price: "price_month", quantity: 1, tax_rates: ["txr_iva21"] }
+    ]);
+    expect(calls.priceRetrieves).toEqual([]);
+  });
+
+  it("checkout with a custom amount sends price_data on the global product", async () => {
+    const { api, calls } = recordingApi({ prices: GLOBAL_PRICES });
+
+    await new StripeGateway(SETTINGS, api as never).createCheckout({
+      ...CHECKOUT_INPUT,
+      customAmountCents: 3900
+    });
+
+    const [line] = calls.checkout[0]?.line_items as Array<Record<string, unknown>>;
+
+    expect(line).toEqual({
+      price_data: {
+        currency: "eur",
+        product: "prod_voone",
+        unit_amount: 3900,
+        recurring: { interval: "month" }
+      },
+      quantity: 1,
+      tax_rates: ["txr_iva21"]
+    });
+    expect(line).not.toHaveProperty("price");
+    expect(calls.checkout[0]).toMatchObject({
+      mode: "subscription",
+      subscription_data: {
+        metadata: { clinicId: "clinic-1" },
+        default_tax_rates: ["txr_iva21"]
+      }
+    });
+  });
+
+  it("uses a yearly interval for a yearly custom amount, reading an expanded product", async () => {
+    const { api, calls } = recordingApi({ prices: GLOBAL_PRICES });
+
+    await new StripeGateway(SETTINGS, api as never).createCheckout({
+      ...CHECKOUT_INPUT,
+      interval: "YEAR",
+      customAmountCents: 39000
+    });
+
+    expect(calls.priceRetrieves).toEqual(["price_year"]);
+    expect(calls.checkout[0]?.line_items).toMatchObject([
+      { price_data: { product: "prod_voone", recurring: { interval: "year" } } }
+    ]);
+  });
+});
+
+describe("StripeGateway.createPortalSession choice of configuration", () => {
+  const input = { customerId: "cus_1", returnUrl: "https://voone.es/dashboard" };
+
+  it("portal uses the standard configuration when plan switching is allowed", async () => {
+    const { api, calls } = recordingApi();
+
+    await new StripeGateway(SETTINGS, api as never).createPortalSession({
+      ...input,
+      allowPlanSwitch: true
+    });
+
+    expect(calls.portal[0]).toMatchObject({ configuration: "bpc_portal" });
+  });
+
+  it("portal uses the custom configuration when plan switching is not allowed", async () => {
+    const { api, calls } = recordingApi();
+
+    await new StripeGateway(SETTINGS, api as never).createPortalSession({
+      ...input,
+      allowPlanSwitch: false
+    });
+
+    expect(calls.portal[0]).toEqual({
+      customer: "cus_1",
+      return_url: "https://voone.es/dashboard",
+      configuration: "bpc_custom"
+    });
+  });
+
+  it("portal throws PortalNotConfiguredError when plan switching is off and no custom configuration is set", async () => {
+    const { api, calls } = recordingApi();
+    const settings = { ...SETTINGS, portalConfigurationCustomId: undefined };
+
+    await expect(
+      new StripeGateway(settings, api as never).createPortalSession({
+        ...input,
+        allowPlanSwitch: false
+      })
+    ).rejects.toThrow(PortalNotConfiguredError);
+    expect(calls.portal).toEqual([]);
+  });
+});
+
+describe("StripeGateway invoice.paid details", () => {
+  const verify = (event: object) => {
+    const { body, signature } = signed(event);
+
+    return gateway().verifyWebhook(body, signature);
+  };
+
+  const paid = (over: object = {}) => ({
+    id: "in_1",
+    number: "VOONE-0001",
+    customer: "cus_1",
+    subscription: "sub_1",
+    amount_paid: 5929,
+    total_taxes: [{ amount: 1029, tax_behavior: "exclusive" }],
+    currency: "eur",
+    status_transitions: { paid_at: 1_796_100_000 },
+    period_start: 1_796_000_000,
+    period_end: 1_798_600_000,
+    hosted_invoice_url: "https://invoice.stripe.test/i/in_1",
+    ...over
+  });
+
+  it("invoice.paid carries the invoice details", () => {
+    expect(verify(envelope("invoice.paid", paid()))).toMatchObject({
+      type: "invoice.paid",
+      customerId: "cus_1",
+      subscriptionId: "sub_1",
+      invoice: {
+        invoiceId: "in_1",
+        number: "VOONE-0001",
+        amountPaidCents: 5929,
+        taxCents: 1029,
+        currency: "eur",
+        paidAt: new Date(1_796_100_000 * 1000),
+        periodStart: new Date(1_796_000_000 * 1000),
+        periodEnd: new Date(1_798_600_000 * 1000),
+        hostedInvoiceUrl: "https://invoice.stripe.test/i/in_1"
+      }
+    });
+  });
+
+  it("reads tax from the older flat `tax` field and the period from the first line", () => {
+    const old = paid({
+      total_taxes: undefined,
+      tax: 1029,
+      period_start: undefined,
+      period_end: undefined,
+      lines: { data: [{ period: { start: 1_796_000_100, end: 1_798_600_100 } }] }
+    });
+
+    expect(verify(envelope("invoice.paid", old))).toMatchObject({
+      invoice: {
+        taxCents: 1029,
+        periodStart: new Date(1_796_000_100 * 1000),
+        periodEnd: new Date(1_798_600_100 * 1000)
+      }
+    });
+  });
+
+  it("sums several taxes and defaults a missing number, tax and url", () => {
+    const bare = paid({
+      number: undefined,
+      total_taxes: [{ amount: 500 }, { amount: 29 }],
+      hosted_invoice_url: undefined,
+      period_start: undefined,
+      period_end: undefined
+    });
+
+    expect(verify(envelope("invoice.paid", bare))).toMatchObject({
+      invoice: {
+        number: null,
+        taxCents: 529,
+        hostedInvoiceUrl: null,
+        periodStart: null,
+        periodEnd: null
+      }
+    });
+    expect(
+      verify(envelope("invoice.paid", paid({ total_taxes: null, tax: undefined })))
+    ).toMatchObject({ invoice: { taxCents: 0 } });
+  });
+
+  it("invoice.paid with amount_paid 0 has invoice null", () => {
+    expect(verify(envelope("invoice.paid", paid({ amount_paid: 0 })))).toMatchObject({
+      type: "invoice.paid",
+      customerId: "cus_1",
+      invoice: null
+    });
+  });
+
+  it("keeps the old minimal invoice.paid readable, with no invoice", () => {
+    expect(verify(envelope("invoice.paid", { customer: "cus_1" }))).toMatchObject({
+      type: "invoice.paid",
+      invoice: null
+    });
+  });
+
+  it("does not attach an invoice to a failed payment", () => {
+    const event = verify(envelope("invoice.payment_failed", paid()));
+
+    expect(event.type).toBe("invoice.payment_failed");
+    expect(event).not.toHaveProperty("invoice");
+  });
+});
+
+describe("StripeGateway.getGlobalPrices", () => {
+  it("getGlobalPrices reads unit_amount and product of both prices", async () => {
+    const { api, calls } = recordingApi({ prices: GLOBAL_PRICES });
+
+    await expect(new StripeGateway(SETTINGS, api as never).getGlobalPrices()).resolves.toEqual({
+      productId: "prod_voone",
+      amountCents: { MONTH: 4900, YEAR: 49000 }
+    });
+    expect(calls.priceRetrieves.sort()).toEqual(["price_month", "price_year"]);
+  });
+
+  it("fails clearly when a global price has no fixed amount", async () => {
+    const { api } = recordingApi({
+      prices: { ...GLOBAL_PRICES, price_year: { id: "price_year", unit_amount: null } }
+    });
+
+    await expect(new StripeGateway(SETTINGS, api as never).getGlobalPrices()).rejects.toThrow(
+      /precio/
+    );
+  });
+});
+
+describe("StripeGateway.updateSubscriptionPrice", () => {
+  const subscriptions = { sub_1: { id: "sub_1", items: { data: [{ id: "si_1" }] } } };
+
+  it("updateSubscriptionPrice with an amount sends price_data and proration_behavior none; with null sends the global price id", async () => {
+    const { api, calls } = recordingApi({ prices: GLOBAL_PRICES, subscriptions });
+    const gw = new StripeGateway(SETTINGS, api as never);
+
+    await gw.updateSubscriptionPrice({
+      subscriptionId: "sub_1",
+      interval: "MONTH",
+      amountCents: 3900
+    });
+    await gw.updateSubscriptionPrice({
+      subscriptionId: "sub_1",
+      interval: "YEAR",
+      amountCents: null
+    });
+
+    expect(calls.subscriptionRetrieves).toEqual(["sub_1", "sub_1"]);
+    expect(calls.subscriptionUpdates).toEqual([
+      {
+        id: "sub_1",
+        params: {
+          items: [
+            {
+              id: "si_1",
+              price_data: {
+                currency: "eur",
+                product: "prod_voone",
+                unit_amount: 3900,
+                recurring: { interval: "month" }
+              },
+              tax_rates: ["txr_iva21"]
+            }
+          ],
+          proration_behavior: "none"
+        }
+      },
+      {
+        id: "sub_1",
+        params: {
+          items: [{ id: "si_1", price: "price_year", tax_rates: ["txr_iva21"] }],
+          proration_behavior: "none"
+        }
+      }
+    ]);
+  });
+
+  it("fails clearly, changing nothing, when the subscription has no item", async () => {
+    const { api, calls } = recordingApi({
+      prices: GLOBAL_PRICES,
+      subscriptions: { sub_1: { id: "sub_1", items: { data: [] } } }
+    });
+
+    await expect(
+      new StripeGateway(SETTINGS, api as never).updateSubscriptionPrice({
+        subscriptionId: "sub_1",
+        interval: "MONTH",
+        amountCents: null
+      })
+    ).rejects.toThrow(/suscripci/);
+    expect(calls.subscriptionUpdates).toEqual([]);
+  });
+});
+
+describe("StripeGateway.listPaidInvoices", () => {
+  const invoice = (id: string, over: object = {}) => ({
+    id,
+    number: id.toUpperCase(),
+    customer: "cus_1",
+    parent: { subscription_details: { subscription: "sub_1" } },
+    amount_paid: 5929,
+    total_taxes: [{ amount: 1029 }],
+    currency: "eur",
+    status_transitions: { paid_at: 1_796_100_000 },
+    period_start: 1_796_000_000,
+    period_end: 1_798_600_000,
+    hosted_invoice_url: null,
+    ...over
+  });
+
+  it("listPaidInvoices pages through status paid invoices", async () => {
+    const { api, calls } = recordingApi({
+      invoicePages: [
+        { data: [invoice("in_1"), invoice("in_2", { amount_paid: 0 })], has_more: true },
+        { data: [invoice("in_3", { parent: undefined, subscription: undefined })], has_more: false }
+      ]
+    });
+
+    const result = await new StripeGateway(SETTINGS, api as never).listPaidInvoices("cus_1");
+
+    expect(calls.invoiceLists).toEqual([
+      { customer: "cus_1", status: "paid", limit: 100 },
+      { customer: "cus_1", status: "paid", limit: 100, starting_after: "in_2" }
+    ]);
+    // A zero-amount invoice is not a payment, so it is left out.
+    expect(result.map((i) => [i.invoiceId, i.subscriptionId])).toEqual([
+      ["in_1", "sub_1"],
+      ["in_3", null]
+    ]);
+    expect(result[0]).toMatchObject({ amountPaidCents: 5929, taxCents: 1029, currency: "eur" });
   });
 });

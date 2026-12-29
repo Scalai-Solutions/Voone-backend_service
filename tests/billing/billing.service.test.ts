@@ -204,7 +204,9 @@ describe("portalFor", () => {
     await expect(service.portalFor(clinicId)).resolves.toEqual({
       url: "https://portal.fake/cus_9"
     });
-    expect(gateway.portals).toEqual([{ customerId: "cus_9", returnUrl: `${FRONTEND}/dashboard` }]);
+    expect(gateway.portals).toEqual([
+      { customerId: "cus_9", returnUrl: `${FRONTEND}/dashboard`, allowPlanSwitch: true }
+    ]);
   });
 
   it("refuses a clinic with no Stripe customer", async () => {

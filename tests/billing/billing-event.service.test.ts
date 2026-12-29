@@ -39,6 +39,7 @@ const invoice = (
     type,
     customerId: "cus_1",
     subscriptionId: "sub_1",
+    ...(type === "invoice.paid" ? { invoice: null } : {}),
     ...over
   }) as BillingEvent;
 

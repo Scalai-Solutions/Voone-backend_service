@@ -1,9 +1,13 @@
+import type { BillingInterval } from "@prisma/client";
+
 import { BillingSignatureError } from "../../src/modules/billing/billing.errors";
 import type { BillingGateway } from "../../src/modules/billing/billing.gateway";
 import type {
   BillingEvent,
   CreateCheckoutInput,
   CreatePortalInput,
+  GlobalPrices,
+  PaidInvoice,
   SubscriptionSnapshot
 } from "../../src/modules/billing/billing.types";
 
@@ -19,6 +23,19 @@ export class FakeGateway implements BillingGateway {
   checkouts: CreateCheckoutInput[] = [];
   portals: CreatePortalInput[] = [];
   failNextRetrieve = false;
+  /** What `listPaidInvoices` returns, by customer id. */
+  paidInvoices = new Map<string, Array<PaidInvoice & { subscriptionId: string | null }>>();
+  listedInvoiceFor: string[] = [];
+  globalPrices: GlobalPrices = {
+    productId: "prod_fake",
+    amountCents: { MONTH: 4900, YEAR: 49000 }
+  };
+  globalPriceReads = 0;
+  subscriptionPriceUpdates: Array<{
+    subscriptionId: string;
+    interval: BillingInterval;
+    amountCents: number | null;
+  }> = [];
 
   async createCheckout(input: CreateCheckoutInput): Promise<{ url: string }> {
     this.checkouts.push(input);
@@ -43,6 +60,28 @@ export class FakeGateway implements BillingGateway {
     if (!found) throw new Error(`no fake subscription ${subscriptionId}`);
 
     return found;
+  }
+
+  async listPaidInvoices(
+    customerId: string
+  ): Promise<Array<PaidInvoice & { subscriptionId: string | null }>> {
+    this.listedInvoiceFor.push(customerId);
+
+    return this.paidInvoices.get(customerId) ?? [];
+  }
+
+  async getGlobalPrices(): Promise<GlobalPrices> {
+    this.globalPriceReads += 1;
+
+    return this.globalPrices;
+  }
+
+  async updateSubscriptionPrice(input: {
+    subscriptionId: string;
+    interval: BillingInterval;
+    amountCents: number | null;
+  }): Promise<void> {
+    this.subscriptionPriceUpdates.push(input);
   }
 
   verifyWebhook(rawBody: Buffer, signature: string | undefined): BillingEvent {
