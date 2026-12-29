@@ -1,115 +1,149 @@
 # Test members: real members that never count
 
-Status: draft for Hritik's review. Nothing is built. Replaces `2026-12-07-sandbox-clinic-design.md` (the "Modo prueba" twin clinic).
+Status: draft v2 for Hritik's review, after a two-sided audit (backend and frontend) of v1. Nothing is built. Replaces `2026-12-07-sandbox-clinic-design.md` (the "Modo prueba" twin clinic).
 Scope: backend (`Voone-backend_service`) and frontend (`Voone-frontend_service`).
 Marking: **(decided)** came from Hritik or the Voone team. **(my call)** is mine and open to correction.
 
 ## Intent
 
-Feedback on Modo prueba (decided): a test member should have everything a normal member has, such as points, tiers, prizes and notifications. The only difference is that nothing they do counts towards the clinic's metrics. Test members also appear in the Members list with a "Test" tag, so the clinic can tell which ones are test.
+Feedback on Modo prueba (decided): a test member has everything a normal member has (points, tiers, prizes, notifications). Nothing they do counts towards the clinic's metrics, and nothing they do touches real data. Test members appear in the Members list with a "Test" tag.
 
-That is a different model from the twin clinic. The twin was a separate hidden clinic; a test member lives in the real clinic, next to real members, and is one flag on the member.
+A test member lives in the real clinic, next to real members, as one flag on the member (`Member.isTest`). The twin clinic is retired (decided), and a referral pays out only when both people are real or both are test (decided).
 
 Success means:
 
 - A clinic can add a test member, give them a pass, scan them, pay a visit, earn points and a tier, redeem a prize and receive notifications, exactly as a client would.
-- No clinic figure moves because of them: member totals, revenue, points, rewards, tiers, referrals, ratings, notification counts and quota, bonos, wallet figures. The Voone admin and platform totals do not move either.
+- No clinic figure moves, and no real member, referral, reward, counter or message is changed, because of them. The Voone admin and platform totals do not move either.
 - The clinic always sees which members are test.
 
-## Decided
+## What the audit changed
 
-- **Replace the twin (decided).** The twin, banner, menu entry and cookie go away. One way to test.
-- **No cross-rewards (decided).** A referral pays out only when both people are real or both are test. A test member never earns a real referrer a reward or a place in the ranking, and a real member never earns a test member points. Test-to-test referrals work fully.
+v1 said "about 60 one-line filters" and "`countReferral` needs no change". Both were wrong. The audit found:
+
+- A staff add of a test member with a real client's email or phone would **rename and rewrite that real client** (the staff-add route matches by email or phone and updates).
+- A **referral can be turned into a cross-reward through the toggle**: mark someone test between sign-up and first payment, and the real referrer still gets a reward and a rank.
+- `Notification`, `NotificationAuditLog` and `TemplateChange` have **no member relation**, so the `member: { isTest: false }` filter does not exist for them. Several stored counters (`notificationsUsedThisMonth`, `cardsAtSave`, `recipientCount`) are written once and **cannot be repaired by a later toggle**.
+- Audience counts and sends share one function, so a naive filter would stop test members receiving sends.
+- Staff-created members have `consentMarketing: false`, so test members could not receive single or segment sends at all.
+- Review requests would carry a real Google-review link; the twin used to block them.
+- Frontend: the metrics pages build their figures from a **50-row list** where testers (newest members) sit on top, so a client-side filter gives wrong totals. Two proxy routes forward raw browser bodies. The points route looks the member up in the first 50 rows and fails for any member outside them (an existing bug that more members make worse).
+
+The rules below fix each of these.
 
 ## Approach
 
-A `Member.isTest` boolean (default false) in the real clinic, with every aggregate excluding it. The first design rejected this because every aggregate needs the filter and a missed one silently pollutes a metric. The feedback needs test members visible in the real Members list with real behaviour, which a twin cannot give, so this design takes that cost and controls it three ways:
+A `Member.isTest Boolean @default(false)` in the real clinic, with every figure excluding it. Rejected: keeping the twin as well (two systems, and a twin cannot show a test member in the real list).
 
-1. **The survey is done.** About 85 backend sites: roughly 60 are the same one-line filter (`member: { isTest: false }`, which works because the per-member tables already have a `member` relation; `Referral` uses `referrer`), and about 25 need a decision (below).
-2. **Order of work.** The filters and the isolation test land first. The screens that can create a test member land last. A test member therefore cannot exist while any metric is unfiltered.
-3. **One test proves it.** An isolation test runs a test member through the whole product and asserts that every metric output is unchanged (see Acceptance test).
+Safety comes from three things: the filters and the isolation test land before any screen can create a test member; the flag is fixed at creation (below), so history never changes sides; and a broad guard test catches any later aggregate that forgets the filter.
 
-Rejected: keeping the twin as well (two test systems to explain, and the twin cannot show a test member in the real list).
+## Rules
 
-## How it works
+### R1. The flag is set once, at creation, and never toggled (my call, changed from v1)
 
-### The flag
+v1 allowed owner and manager to mark or unmark an existing member. The audit shows this cannot be made safe: a toggle rewrites history in read-time figures but not in stored values (monthly quota, `cardsAtSave`, audit `recipientCount`, referral rewards already issued, `countedAt` and rank). It also lets a client be hidden from the clinic's revenue with no record.
 
-- `Member.isTest Boolean @default(false)`, additive hand-written migration, index on `(clinicId, isTest)` (my call).
-- Set only by staff. The public sign-up (`/alta`, `POST /clinics/:slug/members` as a client) never accepts it. Staff add (`POST /clinics/:slug/members/pass`) takes it from a staff-only field; the Next proxy sets it server-side and never trusts a browser value, the way it already sets `consentSource`. Re-adding an existing member never flips the flag.
-- Owner and manager can mark or unmark a member as test from the member's page (`PATCH`; staff role cannot) (my call). Every metric is computed from the flag at read time, so a change applies to the member's whole history at once. Marking a member as test removes their past visits and points from every figure; unmarking adds them back. The confirmation dialog says so.
+- Created only by the staff add path, by owner or manager. The Next proxy sets `isTest: true` itself and ignores any browser value. The public sign-up never accepts the flag and the backend rejects it.
+- No toggle. To turn a mistake into a real member, delete the test member and add them again. Deleting keeps their rows excluded (the flag stays on the erased row).
+- The generic member PATCH forwards only a fixed list of fields and drops `isTest`; the admin staff proxy does the same.
 
-### What a test member does, unchanged
+### R2. Identity: a test member can never overwrite or capture a real person
 
-Points and ledger, tiers and placement, rewards and redemption, savings, bonos, wallet pass issue and refresh, referral code, rating page, and all notifications reaching their pass: points and tier alerts, scheduled automations (birthday, bono reminder, referral promo, reward expiring), review requests, and single, segment and broadcast sends that include them (my call: test members are in audiences so the clinic sees what a client sees).
+- Staff add with `isTest` compares the match by email or phone with the request. If the matched member's flag differs, the route answers 409 and writes nothing (never updates a real member to test, or a test member to real).
+- A public sign-up whose phone or email matches a test member answers 409 with a plain message; it does not bump the test row's counters or silently skip the client's pass. Staff delete the test member and the client signs up.
+- Test members should use the tester's own phone or email, because they must receive the pass and the messages.
 
-### What never counts
+### R3. Referrals: pairs must match, checked at every step
 
-| Area                 | Rule                                                                                                                                                                   | Where (survey)                                                                                                                                                          |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Clinic overview      | Members, revenue (all-time and month), wallet adds, points credited, claw-backs, redemptions, recent activity, top clients, rewards redeemed, referrals, 5-star clicks | `dashboard.service.ts` `clinicOverview`, 14 sites                                                                                                                       |
-| Other clinic figures | Recalibration advice, `cardsAtSave`, wallet refresh counts, bono `issuedCount`, rated list                                                                             | `onboarding.service.ts`, `templates.service.ts`, `refresh-status.ts`, `bono-plan.service.ts`, `review-feedback.service.ts`                                              |
-| Voone platform       | Totals, revenue, tiers, rewards, referrals, ratings, deliveries, two raw SQL queries, `/admin/overview`, clinic `members` counts                                       | `platform-metrics.service.ts` (shared `member` and `visit` filters cover the first seven), `dashboard.service.ts` `platformOverview`, `admin-clinics.route.ts` `_count` |
-| Notifications        | Audience and segment `memberCount`, audit `recipientCount`, sent and delivery counts, automation report                                                                | `notification.service.ts`, `audit.service.ts`, `dispatch.service.ts`, `automation-report.service.ts`                                                                    |
-| Quota                | `notificationsUsedThisMonth` is not incremented by a send whose recipients are all test members. A send that also reaches real members counts once, as today           | `countManualNotification`                                                                                                                                               |
-| Referrals            | `register()` refuses when `referrer.isTest !== referred.isTest`: no `Referral` row, no welcome credit. `countReferral` then needs no change                            | `referral.service.ts`                                                                                                                                                   |
+- `register()` refuses when `referrer.isTest !== referred.isTest` (no `Referral`, no welcome credit).
+- `countReferral` re-checks both flags and skips a mismatched pair (defence, since the flag cannot change after creation but the check costs one comparison).
+- Every referral figure filters **both** sides (`referrer` and `referred`): `clinicOverview` referral counts, platform referral counts and rank, `referral-promo.trigger`, the directory's `referralSummary`, and the rank count in `countReferral`.
+- Test-to-test must be reachable: the staff test-create accepts an optional referral code, so the acceptance test can create a test-to-test referral.
 
-Not excluded (they must keep working for test members): per-member balance reads, tier placement after a programme swap, per-member allowance checks in `visit.service.ts`, card refresh (`clinic-card-refresh.ts`), the maintenance scripts (`recompute-points`, the backfills), and `walletInfrastructure`'s global FAILED count, which is a real infrastructure signal (my call).
+### R4. Notifications: test members receive, nothing counts
 
-### Members list and screens
+Test members receive every message a normal member does (points and tier alerts, automations, single, segment, broadcast).
 
-- **Tag.** A "Test" badge next to the name in the members table, the member page and the scan result (so reception sees it at once). The Voone admin member lists show it too.
-- **Filter.** A control above the table: Todos (default), Reales, Test.
-- **Totals.** The page total and the clinic figures count real members only. Because the list shows everything, the table says "N miembros · M de prueba" so the numbers visibly reconcile (my call).
-- **CSV export** adds a Test column.
-- **Create.** "Añadir miembro de prueba" in Miembros: name, phone and email (a real phone or email of the tester, because they must receive the pass and the notifications; a made-up address gets nothing). It replaces the one-click fake member of the twin.
-- **Metrics page.** `buildMetrics(members)` (`src/lib/member-metrics.ts`) computes tier, age, wallet and top-client breakdowns in the browser from the list, so it filters test members out. The list call is also capped at the first 50, which is an existing limit and not changed here.
+- **Consent.** A test member is created with `consentMarketing: true` (the tester consents for themselves) and the staff add accepts optional `birthDate` and `sex`, so single and segment sends, the birthday automation and age and sex segments can be tried.
+- **Classification of a notification.** A notification is "test-only" when it has at least one delivery and every delivery is to a test member. Notifications with no deliveries (legacy shared-class broadcasts, unfanned broadcasts, empty segments) are not test-only.
+- **Counts and reports exclude test-only notifications** with `NOT: { deliveries: { some: {}, every: { member: { isTest: true } } } }`: platform `communications.broadcasts`, the automation report (`recent`, `totalNotificationsSent`, `sentAllTime`, birthday and bono candidates, delivery names) and its ops script. A test visit creates one POINTS or TIER notification; those no longer move `lastAutomationSentAt` or the totals.
+- **Quota.** `countManualNotification` takes the notification id and increments `notificationsUsedThisMonth` only when the notification is not test-only. A mixed send counts once, as today. Status (`SENT`, `PARTIAL_FAILED`, `FAILED`) is derived from real deliveries only, so a test card cannot change whether a real send counts.
+- **Audience counts and sends are split.** `resolveSegment` stays the send path. A new `countSegment` excludes test members and feeds `AudienceService.withCount`, the broadcast audit `recipientCount` and `countsFor`. One shared `memberCount` helper serves both today, so it is split too.
+- **Test-only sends.** A new `testOnly` segment criterion lets a clinic try a broadcast on its test members without messaging clients. It does not use the clinic's 3 broadcasts per 24 hours and never touches the quota.
+- **Review requests are suppressed for test members** (my call, the twin did the same): the message carries a real Google-review link. A rating left on the rating page is excluded from every figure.
 
-### Retiring the twin
+### R5. Every figure, with the filter that fits it
+
+| Area                 | Filter                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Where                                                                                                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Per-member tables    | `member: { isTest: false }`                                                                                                                                                                                                                                                                                                                                                                                                                             | `WalletObject`, `NotificationDelivery`, `MemberWalletMessage`, `ReviewFeedback`, `PointsTransaction`, `MemberSaving`, `PassClaim`, `PaidVisit`, `MemberBono`, `MemberReward` |
+| Referrals            | `referrer` and `referred` both `isTest: false`                                                                                                                                                                                                                                                                                                                                                                                                          | R3                                                                                                                                                                           |
+| Clinic overview      | all 14 aggregates                                                                                                                                                                                                                                                                                                                                                                                                                                       | `dashboard.service.ts` `clinicOverview`                                                                                                                                      |
+| Other clinic figures | recalibration (two queries: aggregate and groupBy), `cardsAtSave`, wallet refresh `eligible`, `syncedSince`, `failedSince` (the same predicate everywhere, because the UI stops polling when synced plus failed reaches `cardsAtSave`), bono `issuedCount` (`removePlan` keeps counting every bono: it is a safety check, so a test bono retires a plan instead of deleting it), card refresh `queued` count (real-only; every card is still refreshed) | `onboarding.service.ts`, `templates.service.ts`, `refresh-status.ts`, `bono-plan.service.ts`, `clinic-card-refresh.ts`                                                       |
+| Voone platform       | the shared `member` and `visit` filters in `platform-metrics.service.ts`, hand filters on rewards, redemptions, referrals, ratings, and the two raw SQL queries (`AND m."isTest" = false`, and the delivery query joins `Member`), `platformOverview`, admin clinic `_count.members`, admin clinic and member lists                                                                                                                                     | `platform-metrics.service.ts`, `dashboard.service.ts`, `admin-clinics.route.ts`                                                                                              |
+| Member directory     | list shows everyone with `isTest`. `X-Total-Count` stays the full total (it drives pagination); a new `X-Real-Count` and `X-Test-Count` carry the split; `tiers()` counts real members only                                                                                                                                                                                                                                                             | `member-directory.service.ts`, `member-directory.route.ts`                                                                                                                   |
+| Reviews              | `listRated` tags or hides test ratings                                                                                                                                                                                                                                                                                                                                                                                                                  | `review-feedback.service.ts`                                                                                                                                                 |
+
+Deliberately not excluded: per-member balances and ledger reads, tier placement after a programme swap, per-member allowance checks in `visit.service.ts`, card refresh itself, the maintenance scripts that must see every member, and `walletInfrastructure`'s global FAILED count (a failure on a test card is a real infrastructure signal) (my call). Billing is clean: it counts programmes, not members, and bills quantity 1. One side effect to accept: if a clinic's payment lapses, it also cannot add test members or record test visits (the twin was exempt).
+
+### R6. Guard test (broader than v1)
+
+A test scans all of `src` and `scripts` for `.count(`, `.aggregate(`, `.groupBy(`, `_count`, `$queryRaw`, and `findMany(...).length` on the member-derived models and notifications, and fails on any occurrence not in a documented allow-list with a reason. A new aggregate added later fails the build until it is filtered or listed.
+
+## Screens (frontend)
+
+- **Tag.** A "Test" badge on the members table row, member page, scan result (match list, visit sheet, camera overlay and notices), the create form's result line, the admin member search, and in the admin notification report next to birthday, bono and delivery names. The public pass payload never exposes `isTest`.
+- **Filter and totals.** Todos (default), Reales, Test, as a **server parameter** (`kind`) on the page query, its cache key, the tier counts and the CSV call. The line reads "N miembros · M de prueba", with M from `X-Test-Count`, and the empty-state logic respects the filter (zero real members with Reales selected is not "no members yet").
+- **Metrics pages** (clinic metrics and admin analytics) request `kind=real` from the backend and take the total from `X-Real-Count`; `buildMetrics` also drops `isTest` as a second check. They no longer read the newest 50 rows of a list that has testers on top.
+- **Create.** "Añadir miembro de prueba" form with name, phone and email (the tester's own), optional birthday and referral code. Route guard is owner or manager only. Hidden in the Voone admin view of a clinic (no clinic scope). The proxy hard-sets `isTest: true`.
+- **Fixes to existing code the feature depends on:** the points route reads the member by id instead of looking in the first 50 rows; both CSV exports (members table and Settings) gain the Test column, and Settings stops capping at 200; delete-member copy and cache invalidation (`admin-members`, audiences, bono plans, template refresh status, recalibration) after create and delete; template-refresh and bono copy that counted test members; one line of audience copy saying test members receive sends but are not counted.
+- **Tour.** A clinic with only test members is treated as having members (my call).
+
+## Retiring the twin
 
 1. Ship test members with the twin untouched; both coexist briefly.
-2. Set `SANDBOX_ENABLED=false` (the menu entry disappears; the IaC file is updated in the same PR).
-3. A one-off ops script lists every twin and wipes its data through the existing `sandbox.wipe` path. I cannot read the production database, so the script reports what it found and nothing is assumed.
-4. A follow-up PR removes the sandbox module, the `voone_sandbox` cookie, banner, proxy routes and guards, and a later migration drops `Clinic.isSandbox` and `sandboxOfId`. The `isSandbox: false` filters stay until that drop.
+2. Set `SANDBOX_ENABLED=false` (the menu entry disappears; the IaC file changes in the same PR).
+3. A one-off ops script lists every twin and wipes its data through the existing `sandbox.wipe` path. I cannot read the production database, so it reports what it found.
+4. A follow-up PR removes the sandbox module, `voone_sandbox` cookie, banner, proxy routes and guards, then a migration drops `Clinic.isSandbox` and `sandboxOfId`. The `isSandbox: false` filters stay until that drop.
 
 ## Goals, non-goals, anti-goals
 
-Goals: everything above. Non-goals: a clean-room reset, a separate dataset, billing for test members, Voone-admin impersonation.
+Goals: everything above. Non-goals: a clean-room reset, a separate dataset, billing for test members, Voone-admin impersonation, converting a member between real and test.
 
 Anti-goals, any of which is a failure even if it works:
 
-- A test member's activity moves any clinic or platform figure.
-- A test member shows up unlabelled to the clinic.
+- A test member's activity moves any clinic or platform figure, stored counters included.
+- A test action changes a real member (name, contact details, history, rewards, rank).
+- A test member shows up unlabelled to the clinic or to Voone staff.
 - A test referral rewards a real person, or the reverse.
-- A client can set the flag on themselves (public sign-up, a browser field).
-- The flag silently changes a real member's history (re-add, import, PATCH by staff role).
+- A client or a browser sets the flag.
+- A test member can message real clients, or reach the real clinic's Google review page.
 
 ## Acceptance test
 
-An isolation test, not a feature test. Seed a clinic with real members, visits, points, rewards, referrals, ratings, bonos, notifications and a quota counter; snapshot every output: `clinicOverview`, the other clinic figures, `/admin/overview`, `platformMetrics`, admin lists, audience counts, audit counts, `notificationsUsedThisMonth` and the automation report. Add test members; run them through sign-up, a paid visit, points, a tier change, a reward redemption, a bono, a rating, a single send, a segment send, a test-to-test referral and a cross referral. Assert:
+An isolation test, not a feature test. Seed a clinic with real members, visits, points, rewards, referrals, ratings, bonos, notifications and a quota counter. Snapshot every output: `clinicOverview`, the other clinic figures, `/admin/overview`, platform metrics, the admin lists, audience and audit counts, `notificationsUsedThisMonth`, `cardsAtSave`, the automation report, directory headers and the metrics pages' data. Then run test members through staff creation (including a request that matches a real client's email, which must 409 and change nothing), a paid visit, points, a tier change, a reward redemption, a bono, a rating, a single send, a segment send, a test-only broadcast, a test-to-test referral and a cross referral. Assert:
 
 - every snapshot is identical to before;
-- the test member's own balance, tier, rewards, deliveries and wallet object are all real (not zero, not skipped);
-- the cross referral wrote no row and no credit, the test-to-test one did;
-- the list returns the test members with `isTest: true`, and the public sign-up route rejects the flag.
-
-A second, cheaper guard: a test lists every `prisma.member`, `paidVisit`, `pointsTransaction`, `memberReward`, `referral`, `reviewFeedback` aggregate in `src/modules/dashboard` and `platform-metrics` and fails if one lacks the filter, so a new aggregate added later is caught (my call).
+- the test member's own balance, tier, rewards, deliveries and wallet object are all real, not zero or skipped;
+- the cross referral wrote no row and no credit, the test-to-test one did and paid;
+- no review request was queued for a test member;
+- the public sign-up rejects the flag, and a sign-up matching a test member gets 409;
+- the list returns test members tagged, with correct total and split headers.
 
 ## Constraints
 
-- Migration additive and hand-written. CI: lint, `format:check` (covers `docs/`), typecheck, tests, build, in both repos.
-- No setting is needed (my call): the column defaults to false and nothing changes for a clinic until it creates a test member. The build order above is what keeps that true.
+- Migration additive and hand-written (column default false, index on `(clinicId, isTest)`). CI: lint, `format:check` (covers `docs/`), typecheck, tests, build, in both repos.
+- No setting is needed (my call): nothing changes for a clinic until it creates a test member, and the build order guarantees every filter exists before a test member can.
 
 ## Build order
 
-1. Migration and the `isTest` field in the member shapes (backend).
-2. Metric filters (clinic, platform, admin, notifications quota and counts, referral guard) and the two guard tests.
-3. Staff create path, PATCH toggle, public-route rejection; the isolation test goes green.
-4. Frontend: tag, filter, totals line, create form, scan and detail tags, CSV, `buildMetrics` filter.
-5. Retire the twin (flag off, wipe script), then the removal PR.
+1. Migration, `isTest` in the member shapes, the broader guard test (failing).
+2. Backend filters and rules R3 to R5, until the guard test and the isolation test (minus creation) pass.
+3. Staff create path (R1, R2, consent, birthday, referral code), public-route rejection; the isolation test goes fully green.
+4. Frontend: proxy hardening, `kind` parameter, tags, create form, metrics pages, existing-code fixes.
+5. Retire the twin.
 
 ## Questions only Hritik can settle
 
-1. **Broadcasts.** I assumed a test member receives segment and broadcast sends like any member, but is not counted in the recipient figures. If the clinic would rather a broadcast to "everyone" never reach its testers, exclude them from audiences instead.
-2. **Who can create and toggle.** I assumed owner and manager only. Receptionists (staff role) see the tag but cannot create or change it.
-3. **Review requests.** A test member gets the same "rate us" message, and a rating they leave is excluded from the averages, but a Google review they post is real. Keep, or suppress review requests to test members?
+1. **No toggle (R1).** v1 let owner and manager mark or unmark members. I removed it because it cannot be made safe. Confirm that deleting and re-adding is acceptable for fixing a mistake.
+2. **Broadcasts to everyone.** I assumed they reach test members (the clinic sees what a client sees) without counting them, and that a `testOnly` send exists for trying a broadcast safely. If a clinic's testers should never receive an "everyone" broadcast, say so and I exclude them from it.
+3. **Who creates test members.** Owner and manager only; receptionists see the tag but cannot create one.
