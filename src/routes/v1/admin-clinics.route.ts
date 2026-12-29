@@ -42,6 +42,12 @@ import {
 } from "../../modules/clinics/clinic-provisioning.service";
 import { programmeCentreIds, toPoints } from "../../modules/onboarding/runtime/points-unit";
 import { tierLabelFor } from "../../modules/members/member-tier";
+import {
+  REAL_MEMBER,
+  memberKindWhere,
+  parseMemberKind,
+  type MemberKind
+} from "../../modules/members/test-member";
 import { hasOwnLogo, usesBorrowedImages } from "../../modules/templates/own-logo";
 import { refreshClinicCards } from "../../modules/wallet-refresh/clinic-card-refresh";
 import {
@@ -420,7 +426,7 @@ const listAdminClinics = (query: AdminClinicsQuery = { limit: 10, offset: 0 }) =
         select: { id: true, status: true },
         take: 1
       },
-      _count: { select: { members: { where: { erasedAt: null } } } }
+      _count: { select: { members: { where: { erasedAt: null, ...REAL_MEMBER } } } }
     },
     orderBy: { createdAt: "desc" }
   });
@@ -447,7 +453,7 @@ const getAdminClinic = (clinicId: string) =>
         select: { id: true, status: true },
         take: 1
       },
-      _count: { select: { members: { where: { erasedAt: null } } } }
+      _count: { select: { members: { where: { erasedAt: null, ...REAL_MEMBER } } } }
     }
   });
 
@@ -466,7 +472,7 @@ const listAdminClinicsWithoutSetupTokens = (query: AdminClinicsQuery = { limit: 
         select: { id: true, status: true },
         take: 1
       },
-      _count: { select: { members: { where: { erasedAt: null } } } }
+      _count: { select: { members: { where: { erasedAt: null, ...REAL_MEMBER } } } }
     },
     orderBy: { createdAt: "desc" }
   });
@@ -484,7 +490,7 @@ const getAdminClinicWithoutSetupTokens = (clinicId: string) =>
         select: { id: true, status: true },
         take: 1
       },
-      _count: { select: { members: { where: { erasedAt: null } } } }
+      _count: { select: { members: { where: { erasedAt: null, ...REAL_MEMBER } } } }
     }
   });
 
@@ -530,9 +536,13 @@ const getAdminClinicSafe = async (clinicId: string) => {
   }
 };
 
-const listAdminMembers = () =>
+/**
+ * Test members are listed, tagged with isTest, so the admin sees who is a test account; `kind`
+ * narrows the list to the real or the test ones. Their counts stay out of every figure.
+ */
+const listAdminMembers = (kind: MemberKind = "all") =>
   prisma.member.findMany({
-    where: { erasedAt: null, clinic: { isSandbox: false } },
+    where: { erasedAt: null, clinic: { isSandbox: false }, ...memberKindWhere(kind) },
     include: {
       clinic: { include: { template: true } },
       walletObjects: true
@@ -1077,8 +1087,8 @@ adminClinicsRouter.get(
 adminClinicsRouter.get(
   "/admin/members",
   createRequireStaffKey(config.STAFF_API_KEY),
-  asyncHandler(async (_req, res) => {
-    const members = await listAdminMembers();
+  asyncHandler(async (req, res) => {
+    const members = await listAdminMembers(parseMemberKind(req.query.kind, "all"));
 
     const programmeCentres = await programmeCentreIds(
       prisma,

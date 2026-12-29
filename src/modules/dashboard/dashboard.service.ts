@@ -341,7 +341,9 @@ export class DashboardService {
   async platformOverview(): Promise<PlatformOverview> {
     const [totalClinics, totalMembers, wallet] = await Promise.all([
       this.prisma.clinic.count({ where: { isActive: true, isSandbox: false } }),
-      this.prisma.member.count({ where: { erasedAt: null, clinic: { isSandbox: false } } }),
+      this.prisma.member.count({
+        where: { erasedAt: null, clinic: { isSandbox: false }, ...REAL_MEMBER }
+      }),
       this.walletInfrastructure()
     ]);
 
