@@ -105,7 +105,9 @@ const activity = async (c: Client, memberId: string, tag: string, amountCents: n
       kind: MemberRewardKind.VENTAJA,
       sourceKey: `platform-reward-${tag}`,
       title: "Perk",
-      detail: {},
+      // A double-points perk: the platform figures take it out of rewards redeemed, and the filter
+      // on that query is only exercised by a perk (any other detail is discarded either way).
+      detail: { perk: "doble" },
       expiresAt: new Date("2030-01-01T00:00:00Z"),
       redeemedAt: new Date()
     }
@@ -277,7 +279,7 @@ describe("platform figures with a test member present", () => {
   it("leaves every platform metric as it was, tier and delivery tables included", () => {
     expect(after.metrics).toEqual(baseline.metrics);
     // Sanity: the baseline holds this clinic's real activity, so the equality is not trivial.
-    expect(baseline.metrics.rewards.redeemed).toBeGreaterThanOrEqual(2);
+    expect(baseline.metrics.rewards.redeemed).toBeGreaterThanOrEqual(1);
     expect(baseline.metrics.tiers.find((row) => row.tier === TIER)).toMatchObject({
       members: 3,
       spentCents: 10_000,
@@ -327,29 +329,44 @@ describe("platform figures with a test member present", () => {
   });
 
   it("still reports a failed card of a test member in the wallet infrastructure health", async () => {
-    const dashboard = new DashboardService(
-      db,
-      () => ({ expiresAt: null, enabled: false }),
-      () => "demo"
-    );
-    const failedOf = async () =>
-      (await dashboard.walletInfrastructure()).recentErrors.find((row) => row.provider === "apple")
-        ?.count ?? 0;
-    const before = await failedOf();
-    const failed = await db.walletObject.create({
-      data: {
-        memberId: testId,
-        provider: WalletProviderType.APPLE,
-        externalObjectId: "platform-failed",
-        status: WalletSyncStatus.FAILED
-      }
-    });
+    // A global count: read it in a snapshot that is rolled back, so no other file's FAILED
+    // cards can move it between the two readings.
+    let counts: { before: number; during: number } | undefined;
 
-    try {
-      expect(await failedOf()).toBe(before + 1);
-    } finally {
-      await db.walletObject.delete({ where: { id: failed.id } });
-    }
+    await db
+      .$transaction(
+        async (tx) => {
+          const dashboard = new DashboardService(
+            tx as unknown as PrismaClient,
+            () => ({ expiresAt: null, enabled: false }),
+            () => "demo"
+          );
+          const failedOf = async () =>
+            (await dashboard.walletInfrastructure()).recentErrors.find(
+              (row) => row.provider === "apple"
+            )?.count ?? 0;
+          const before = await failedOf();
+
+          await tx.walletObject.create({
+            data: {
+              memberId: testId,
+              provider: WalletProviderType.APPLE,
+              externalObjectId: "platform-failed",
+              status: WalletSyncStatus.FAILED
+            }
+          });
+          counts = { before, during: await failedOf() };
+
+          throw new Rollback();
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60_000 }
+      )
+      .catch((error: unknown) => {
+        if (!(error instanceof Rollback)) throw error;
+      });
+
+    expect(counts).toBeDefined();
+    expect(counts!.during).toBe(counts!.before + 1);
   });
 });
 
