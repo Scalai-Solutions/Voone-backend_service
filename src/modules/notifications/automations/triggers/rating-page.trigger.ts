@@ -7,6 +7,7 @@ import {
 } from "@prisma/client";
 
 import { config } from "../../../../config/env";
+import { REAL_MEMBER } from "../../../members/test-member";
 import { feedbackLink, newFeedbackToken } from "../../../review-feedback/review-feedback";
 import { templateVariables } from "../../template";
 import { resolveAutomations, type AutomationSetting } from "../automation-settings.service";
@@ -96,7 +97,7 @@ export interface RatingCandidate {
  * - their visit number is a multiple of `everyVisits`;
  * - they never rated a link from this clinic;
  * - no link was sent to them for that number yet;
- * - they have a synced pass to receive it.
+ * - they are not a test member, and have a synced pass to receive it.
  *
  * An unsent link (an earlier attempt that stopped before sending) does not count as asked.
  * Shared by the after-visit send and the daily catch-up, so both apply one rule.
@@ -125,6 +126,9 @@ export const dueForRatingPage = async (
         clinicId,
         id: { in: ids },
         erasedAt: null,
+        // A test member gets no link: the page leads on to the clinic's real Google reviews. A
+        // rating on a link they already hold is still collected (ReviewFeedbackService).
+        ...REAL_MEMBER,
         walletObjects: {
           some: { status: WalletSyncStatus.SYNCED, provider: { in: WALLET_PROVIDERS } }
         }

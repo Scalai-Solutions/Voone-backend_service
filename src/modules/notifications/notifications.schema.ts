@@ -57,7 +57,13 @@ export const notificationSegmentSchema = z
     /** 1-12. Members with only a birth year never match. */
     birthMonth: z.number().int().min(1).max(12).optional(),
     /** Signed up on or after this date. */
-    joinedAfter: z.coerce.date().optional()
+    joinedAfter: z.coerce.date().optional(),
+    /**
+     * Only the clinic's test members: a way to try a message without reaching a client. Needs no
+     * slot of the clinic's broadcast limit, never counts towards its monthly sends, and is 0 in
+     * any member figure (a test member is never counted).
+     */
+    testOnly: z.boolean().optional()
   })
   .refine(
     (segment) =>

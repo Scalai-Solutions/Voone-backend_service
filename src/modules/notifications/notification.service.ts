@@ -74,6 +74,14 @@ const MANUAL_NOTIFICATION_TYPES = new Set<NotificationType>([
   NotificationType.SEGMENT,
   NotificationType.SINGLE
 ]);
+
+/** Whether a stored segment was made for test members only (it holds the criterion itself). */
+const isTestOnlySegment = (segmentJson: Prisma.JsonValue | null): boolean =>
+  typeof segmentJson === "object" &&
+  segmentJson !== null &&
+  !Array.isArray(segmentJson) &&
+  segmentJson.testOnly === true;
+
 export interface NotificationActor {
   userId?: string;
   clinicId?: string;
@@ -1247,6 +1255,9 @@ export class NotificationService {
 
   /** How many real members a segment matches: the figure a clinic is shown. */
   async countSegment(clinicId: string, segment: NotificationSegmentInput): Promise<number> {
+    // A test-only segment is made of test members, which are never counted.
+    if (segment.testOnly) return 0;
+
     return (await this.matchSegment(clinicId, segment, REAL_MEMBER)).length;
   }
 
@@ -1262,6 +1273,7 @@ export class NotificationService {
         erasedAt: null,
         // A segment is a manual send, so only members who consented.
         consentMarketing: true,
+        ...(segment.testOnly ? { isTest: true } : {}),
         ...(segment.tier ? { tier: segment.tier } : {}),
         ...(segment.sex ? { sex: segment.sex } : {}),
         ...(segment.joinedAfter ? { createdAt: { gte: segment.joinedAfter } } : {}),
@@ -1333,7 +1345,9 @@ export class NotificationService {
         clinicId,
         type: NotificationType.BROADCAST,
         createdAt: { gte: new Date(Date.now() - BROADCAST_WINDOW_MS) },
-        status: { not: NotificationStatus.CANCELLED }
+        status: { not: NotificationStatus.CANCELLED },
+        // A broadcast only test members received is a trial, not one of the clinic's sends.
+        ...NOT_TEST_ONLY_NOTIFICATION
       }
     });
 
@@ -1577,7 +1591,9 @@ export class NotificationService {
   /**
    * Counts a finished hand-written send towards the clinic's month, unless it reached only test
    * members. Decided from its deliveries as they are now: every flow writes them before the first
-   * one can finish, and an empty segment (none at all) counts as it always has.
+   * one can finish, and an empty segment (none at all) counts as it always has. A send made for
+   * test members only (`testOnly` in its segment) never counts, even when it matched nobody and
+   * so has no deliveries to say so.
    */
   private async countManualNotification(notificationId: string): Promise<void> {
     const counted = await this.prisma.notification.findFirst({
@@ -1586,10 +1602,10 @@ export class NotificationService {
         type: { in: [...MANUAL_NOTIFICATION_TYPES] },
         ...NOT_TEST_ONLY_NOTIFICATION
       },
-      select: { clinicId: true }
+      select: { clinicId: true, segmentJson: true }
     });
 
-    if (!counted) return;
+    if (!counted || isTestOnlySegment(counted.segmentJson)) return;
 
     await this.prisma.clinic.update({
       where: { id: counted.clinicId },
