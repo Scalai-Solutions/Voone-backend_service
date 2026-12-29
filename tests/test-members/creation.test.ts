@@ -507,6 +507,16 @@ describe("public sign-up", () => {
     });
   });
 
+  it("answers 409 for a real phone with a test member's email, and creates nobody", async () => {
+    const tester = await seed(true, { email: "tester@creation.test", phone: "+34655000007" });
+    const res = await signUp({ phone: "655000010", email: "tester@creation.test" });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("TEST_MEMBER_CONTACT");
+    expect(await row(tester.id)).toEqual(tester);
+    expect(await memberCount()).toBe(1);
+  });
+
   it("signs up a real person, who is not a test member", async () => {
     expect((await signUp({})).status).toBe(200);
     expect(await db.member.findFirst({ where: { clinicId: clinic.id } })).toMatchObject({
@@ -528,6 +538,66 @@ describe("PATCH of a member", () => {
 
       expect(res.status).toBe(400);
       expect(await row(member.id)).toEqual(member);
+    }
+  );
+
+  it.each([
+    { kind: "real", isTest: false },
+    { kind: "test", isTest: true }
+  ])(
+    "answers 409 when a $kind member's email is changed to one the other kind holds",
+    async (c) => {
+      const edited = await seed(c.isTest);
+      const holder = await seed(!c.isTest, { email: "held@creation.test" });
+      const res = await call("PATCH", `/clinics/${SLUG}/members/${edited.id}`, {
+        email: "held@creation.test",
+        name: "Nombre Editado Largo"
+      });
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe("MEMBER_KIND_MISMATCH");
+      expect(await row(edited.id)).toEqual(edited);
+      expect(await row(holder.id)).toEqual(holder);
+    }
+  );
+
+  it.each([true, false])(
+    "still changes an email to one an erased member of the other kind held (isTest %s)",
+    async (isTest) => {
+      const edited = await seed(isTest);
+      const gone = await seed(!isTest, { email: "gone@creation.test" });
+
+      await db.member.update({ where: { id: gone.id }, data: { erasedAt: new Date() } });
+
+      const res = await call("PATCH", `/clinics/${SLUG}/members/${edited.id}`, {
+        email: "gone@creation.test"
+      });
+
+      expect(res.status).toBe(200);
+      expect(await row(edited.id)).toMatchObject({ email: "gone@creation.test" });
+    }
+  );
+
+  it.each([true, false])(
+    "still changes an email to one of the same kind, or back to the member's own (isTest %s)",
+    async (isTest) => {
+      const edited = await seed(isTest, { email: "own@creation.test" });
+
+      await seed(isTest, { email: "same.kind@creation.test" });
+
+      const toSame = await call("PATCH", `/clinics/${SLUG}/members/${edited.id}`, {
+        email: "same.kind@creation.test"
+      });
+
+      expect(toSame.status).toBe(200);
+      expect(await row(edited.id)).toMatchObject({ email: "same.kind@creation.test" });
+
+      const toOwn = await call("PATCH", `/clinics/${SLUG}/members/${edited.id}`, {
+        email: "same.kind@creation.test",
+        name: "Nombre Editado Largo"
+      });
+
+      expect(toOwn.status).toBe(200);
     }
   );
 

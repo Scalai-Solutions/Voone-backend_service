@@ -6,7 +6,11 @@ import {
   type PrismaClient
 } from "@prisma/client";
 
-import { MemberNotFoundError, MemberPhoneTakenError } from "../../common/errors/membership.errors";
+import {
+  MemberKindMismatchError,
+  MemberNotFoundError,
+  MemberPhoneTakenError
+} from "../../common/errors/membership.errors";
 import type { MemberUpdateInput } from "./membership.schema";
 import { toPoints } from "../onboarding/runtime/points-unit";
 import { listTreatments } from "../treatments/treatment-catalogue.service";
@@ -389,7 +393,7 @@ export class MemberDirectoryService {
   }): Promise<MemberSummary> {
     const member = await this.prisma.member.findFirst({
       where: { id: options.memberId, clinicId: options.clinicId, erasedAt: null },
-      select: { id: true }
+      select: { id: true, isTest: true }
     });
 
     if (!member) throw new MemberNotFoundError(options.memberId);
@@ -408,6 +412,22 @@ export class MemberDirectoryService {
       });
 
       if (clash) throw new MemberPhoneTakenError();
+    }
+
+    // An email held by a live member of the other kind would make that person's next sign-up a
+    // TEST_MEMBER_CONTACT refusal, or a staff add of either kind a mismatch.
+    if (patch.email) {
+      const otherKind = await this.prisma.member.findFirst({
+        where: {
+          clinicId: options.clinicId,
+          email: patch.email,
+          isTest: !member.isTest,
+          erasedAt: null
+        },
+        select: { id: true }
+      });
+
+      if (otherKind) throw new MemberKindMismatchError(member.isTest);
     }
 
     await this.prisma.member.update({
