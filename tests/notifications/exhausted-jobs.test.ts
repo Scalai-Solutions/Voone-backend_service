@@ -88,8 +88,8 @@ const buildWorld = (world: World = {}) => {
         if (world.failOn === "deliveryList") throw new Error("connection to db:5432 lost");
 
         const rows = [
-          { status: state.deliveryStatus },
-          ...(world.others ?? []).map((status) => ({ status }))
+          { status: state.deliveryStatus, member: { isTest: false } },
+          ...(world.others ?? []).map((status) => ({ status, member: { isTest: false } }))
         ];
 
         if (world.cancelledAfterList) state.notificationStatus = NotificationStatus.CANCELLED;
@@ -98,6 +98,9 @@ const buildWorld = (world: World = {}) => {
       }
     },
     notification: {
+      // The monthly count reads the notification back; every member here is a real one.
+      findFirst: async ({ where }: { where: { type: { in: NotificationType[] } } }) =>
+        where.type.in.includes(notificationRecord().type) ? { clinicId: "clinic-1" } : null,
       findUnique: async () => {
         const snapshot = notificationRecord();
 
@@ -381,7 +384,7 @@ describe("processDelivery and a cancelled notification", () => {
           deliveryStatus = data.status;
         },
         findMany: async () => {
-          const rows = [{ status: deliveryStatus }];
+          const rows = [{ status: deliveryStatus, member: { isTest: false } }];
 
           notificationStatus = NotificationStatus.CANCELLED;
           return rows;

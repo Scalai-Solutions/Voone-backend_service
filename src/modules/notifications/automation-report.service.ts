@@ -10,9 +10,11 @@ import {
 /**
  * Read-only reporting on the automated wallet notifications (birthday + bono reminder),
  * the same picture `npm run notify:report` prints, served to the admin panel.
+ * Test members never count here: not their notifications, deliveries or candidacies.
  * SELECT-only: nothing here writes, and callers are Voone staff endpoints.
  */
 
+import { NOT_TEST_ONLY_NOTIFICATION, REAL_MEMBER, REAL_VISIT_MEMBER } from "../members/test-member";
 import { AUTOMATION_NOTIFICATION_TYPES } from "./automations/catalog";
 import { resolveAutomations } from "./automations/automation-settings.service";
 
@@ -176,12 +178,16 @@ export class AutomationReportService {
 
     const since = new Date(Date.now() - NOTIFICATION_LOOKBACK_DAYS * 24 * 60 * 60 * 1_000);
     const recent = await this.prisma.notification.findMany({
-      where: { type: { in: AUTOMATION_TYPES }, createdAt: { gte: since } },
+      where: {
+        type: { in: AUTOMATION_TYPES },
+        createdAt: { gte: since },
+        ...NOT_TEST_ONLY_NOTIFICATION
+      },
       select: { clinicId: true, type: true, createdAt: true }
     });
     const sentAllTime = await this.prisma.notification.groupBy({
       by: ["clinicId"],
-      where: { status: { in: SENT_STATUSES } },
+      where: { status: { in: SENT_STATUSES }, ...NOT_TEST_ONLY_NOTIFICATION },
       _count: { _all: true }
     });
     const sentByClinic = new Map(
@@ -242,13 +248,18 @@ export class AutomationReportService {
 
     const since = new Date(Date.now() - NOTIFICATION_LOOKBACK_DAYS * 24 * 60 * 60 * 1_000);
     const notifications = await this.prisma.notification.findMany({
-      where: { clinicId: clinic.id, type: { in: AUTOMATION_TYPES }, createdAt: { gte: since } },
+      where: {
+        clinicId: clinic.id,
+        type: { in: AUTOMATION_TYPES },
+        createdAt: { gte: since },
+        ...NOT_TEST_ONLY_NOTIFICATION
+      },
       select: { id: true, type: true, status: true, notify: true, header: true, createdAt: true },
       orderBy: { createdAt: "desc" },
       take: NOTIFICATION_LIMIT
     });
     const deliveries = await this.prisma.notificationDelivery.findMany({
-      where: { notificationId: { in: notifications.map((n) => n.id) } },
+      where: { notificationId: { in: notifications.map((n) => n.id) }, ...REAL_VISIT_MEMBER },
       select: {
         notificationId: true,
         memberId: true,
@@ -328,7 +339,7 @@ export class AutomationReportService {
   private async notificationTotals(clinicId: string): Promise<NotificationTotals> {
     const byType = await this.prisma.notification.groupBy({
       by: ["type"],
-      where: { clinicId, status: { in: SENT_STATUSES } },
+      where: { clinicId, status: { in: SENT_STATUSES }, ...NOT_TEST_ONLY_NOTIFICATION },
       _count: { _all: true }
     });
 
@@ -386,7 +397,7 @@ export class AutomationReportService {
   private async birthdayMembers(clinicId: string): Promise<BirthdayCandidate[]> {
     const window = birthdayWindow(DAYS_TO_SCAN);
     const members = await this.prisma.member.findMany({
-      where: { clinicId, erasedAt: null, birthDate: { not: null } },
+      where: { clinicId, erasedAt: null, ...REAL_MEMBER, birthDate: { not: null } },
       select: {
         id: true,
         name: true,
@@ -426,7 +437,12 @@ export class AutomationReportService {
 
   private async bonoCandidates(clinicId: string): Promise<BonoCandidateSummary> {
     const members = await this.prisma.member.findMany({
-      where: { clinicId, erasedAt: null, bonos: { some: { status: MemberBonoStatus.ACTIVE } } },
+      where: {
+        clinicId,
+        erasedAt: null,
+        ...REAL_MEMBER,
+        bonos: { some: { status: MemberBonoStatus.ACTIVE } }
+      },
       select: { name: true, walletObjects: { select: { status: true } } },
       orderBy: { name: "asc" }
     });

@@ -154,7 +154,7 @@ export class AutomationDispatchService {
           notificationId: notification.id,
           clinicId,
           action: `${event}_CREATED`,
-          recipientCount: members.length,
+          recipientCount: members.filter((member) => !member.isTest).length,
           payloadJson: (request.meta ?? {}) as Prisma.InputJsonValue
         }
       });
@@ -175,6 +175,7 @@ export class AutomationDispatchService {
     const members: Array<{
       id: string;
       name: string;
+      isTest: boolean;
       walletObjects: Array<{ provider: WalletProviderType }>;
     }> = [];
 
@@ -192,6 +193,7 @@ export class AutomationDispatchService {
           select: {
             id: true,
             name: true,
+            isTest: true,
             walletObjects: {
               where: { status: WalletSyncStatus.SYNCED, provider: { in: WALLET_PROVIDERS } },
               select: { provider: true }

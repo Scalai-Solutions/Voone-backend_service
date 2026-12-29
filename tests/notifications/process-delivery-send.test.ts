@@ -64,9 +64,12 @@ const build = (setup: Setup = {}) => {
         state.deliveryStatus = data.status;
         state.errorCode = data.errorCode;
       },
-      findMany: async () => [{ status: state.deliveryStatus }]
+      findMany: async () => [{ status: state.deliveryStatus, member: { isTest: false } }]
     },
-    notification: { updateMany: async () => ({ count: 1 }) },
+    notification: {
+      updateMany: async () => ({ count: 1 }),
+      findFirst: async () => ({ clinicId: "clinic-1" })
+    },
     clinic: { update: async () => undefined }
   };
   const wallet = {

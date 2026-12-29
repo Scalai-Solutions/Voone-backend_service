@@ -222,9 +222,14 @@ describe("NotificationService", () => {
             deliveryStatus = data.status;
             errorCode = data.errorCode;
           },
-          findMany: async () => [{ status: deliveryStatus }]
+          findMany: async () => [{ status: deliveryStatus, member: { isTest: false } }]
         },
-        notification: { update: async () => undefined, updateMany: async () => ({ count: 1 }) }
+        notification: {
+          update: async () => undefined,
+          updateMany: async () => ({ count: 1 }),
+          // Not a hand-written message, so nothing to count.
+          findFirst: async () => null
+        }
       } as never,
       { addObjectMessage: async () => ({ messageId: "should-not-run" }) } as never,
       { canMarketingPush: async () => true, recordPush: async () => undefined } as never,
