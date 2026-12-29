@@ -10,6 +10,7 @@ import {
   startOfMonthIn,
   startOfNextMonthIn
 } from "../../common/utils/zoned-month";
+import { REAL_MEMBER, REAL_VISIT_MEMBER, REFERRAL_BOTH_REAL } from "../members/test-member";
 import { isProgrammeCentre, toPoints } from "../onboarding/runtime/points-unit";
 import { isDoublePointsPerk } from "../onboarding/runtime/rules";
 import { GOOGLE_MIN_RATING } from "../review-feedback/review-feedback";
@@ -171,17 +172,17 @@ export class DashboardService {
       referralsTotal,
       fiveStarGoogleClicks
     ] = await inRounds([
-      () => this.prisma.member.count({ where: { clinicId, erasedAt: null } }),
+      () => this.prisma.member.count({ where: { clinicId, erasedAt: null, ...REAL_MEMBER } }),
 
       () =>
         this.prisma.paidVisit.aggregate({
-          where: { clinicId, voidedAt: null },
+          where: { clinicId, voidedAt: null, ...REAL_VISIT_MEMBER },
           _sum: { amountCents: true, paidCents: true }
         }),
 
       () =>
         this.prisma.paidVisit.aggregate({
-          where: { clinicId, occurredAt: inMonth, voidedAt: null },
+          where: { clinicId, occurredAt: inMonth, voidedAt: null, ...REAL_VISIT_MEMBER },
           _sum: { paidCents: true }
         }),
 
@@ -189,12 +190,12 @@ export class DashboardService {
       // it would overstate adoption, which is the one number nobody should flatter.
       () =>
         this.prisma.walletObject.count({
-          where: { status: WalletSyncStatus.SYNCED, member: { clinicId } }
+          where: { status: WalletSyncStatus.SYNCED, member: { clinicId, ...REAL_MEMBER } }
         }),
 
       () =>
         this.prisma.pointsTransaction.findMany({
-          where: { clinicId },
+          where: { clinicId, ...REAL_VISIT_MEMBER },
           orderBy: { createdAt: "desc" },
           take: RECENT_ACTIVITY,
           select: { id: true, reason: true, kind: true, createdAt: true }
@@ -207,6 +208,7 @@ export class DashboardService {
         this.prisma.pointsTransaction.aggregate({
           where: {
             clinicId,
+            ...REAL_VISIT_MEMBER,
             kind: { in: CREDIT_KINDS },
             points: { gt: 0 },
             createdAt: inMonth,
@@ -225,6 +227,7 @@ export class DashboardService {
         this.prisma.pointsTransaction.aggregate({
           where: {
             clinicId,
+            ...REAL_VISIT_MEMBER,
             kind: PointsTransactionKind.ADJUSTMENT,
             points: { lt: 0 },
             createdAt: inMonth,
@@ -239,20 +242,30 @@ export class DashboardService {
       // the card uses, because a SQL NOT over a JSON path drops rows whose detail has no path.
       () =>
         this.prisma.memberReward.findMany({
-          where: { clinicId, redeemedAt: inMonth },
+          where: { clinicId, redeemedAt: inMonth, ...REAL_VISIT_MEMBER },
           select: { kind: true, detail: true }
         }),
 
       () =>
         this.prisma.pointsTransaction.count({
-          where: { clinicId, kind: PointsTransactionKind.REDEEM, createdAt: inMonth }
+          where: {
+            clinicId,
+            kind: PointsTransactionKind.REDEEM,
+            createdAt: inMonth,
+            ...REAL_VISIT_MEMBER
+          }
         }),
 
       // Ties break on the member id so the order is stable between two requests.
       () =>
         this.prisma.paidVisit.groupBy({
           by: ["memberId"],
-          where: { clinicId, occurredAt: inMonth, voidedAt: null, member: { erasedAt: null } },
+          where: {
+            clinicId,
+            occurredAt: inMonth,
+            voidedAt: null,
+            member: { erasedAt: null, ...REAL_MEMBER }
+          },
           // paidCents, not amountCents: a client who only bought medicine earns nothing but still paid.
           _sum: { paidCents: true },
           having: { paidCents: { _sum: { gt: 0 } } },
@@ -262,13 +275,21 @@ export class DashboardService {
 
       () => isProgrammeCentre(this.prisma, clinicId),
 
-      () => this.prisma.referral.count({ where: { clinicId, countedAt: { not: null } } }),
+      () =>
+        this.prisma.referral.count({
+          where: { clinicId, countedAt: { not: null }, ...REFERRAL_BOTH_REAL }
+        }),
 
-      () => this.prisma.referral.count({ where: { clinicId } }),
+      () => this.prisma.referral.count({ where: { clinicId, ...REFERRAL_BOTH_REAL } }),
 
       () =>
         this.prisma.reviewFeedback.count({
-          where: { clinicId, rating: GOOGLE_MIN_RATING, googleClickedAt: { not: null } }
+          where: {
+            clinicId,
+            rating: GOOGLE_MIN_RATING,
+            googleClickedAt: { not: null },
+            ...REAL_VISIT_MEMBER
+          }
         })
     ]);
 

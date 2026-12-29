@@ -4,6 +4,7 @@ import { ConflictError } from "../../common/errors/conflict-error";
 import { logger } from "../../common/logger/logger";
 import { prisma } from "../../infrastructure/database/prisma-client";
 import { refreshClinicCards } from "../wallet-refresh/clinic-card-refresh";
+import { cardHolders } from "../wallet-refresh/refresh-status";
 import { googleIsPreviewOnly } from "../sandbox/sandbox.google-preview";
 import { WalletPassEngine } from "../../wallet/engine/wallet-pass.engine";
 import { buildWalletRegistry } from "../../wallet/wallet.composition";
@@ -149,11 +150,7 @@ export const templatesService = {
     const changedFields = diffTemplate(existing, input);
     // Read before the transaction opens: it is a count for the record, not part of the write.
     const cardsAtSave =
-      changedFields.length > 0
-        ? await prisma.member.count({
-            where: { clinicId, erasedAt: null, walletObjects: { some: {} } }
-          })
-        : 0;
+      changedFields.length > 0 ? await prisma.member.count({ where: cardHolders(clinicId) }) : 0;
 
     const template = await prisma.$transaction(async (tx) => {
       if (input.treatments) {

@@ -69,9 +69,12 @@ export const refreshClinicCards = async (
   if (!syncQueue) return 0;
 
   try {
+    // Every card is queued, a test member's included: it is a real card on a real phone and must
+    // show the new design. Only the count reported back leaves test members out, because it is
+    // the figure the clinic reads as "cards updated".
     const members = await prisma.member.findMany({
       where: { clinicId, erasedAt: null, walletObjects: { some: {} } },
-      select: { id: true }
+      select: { id: true, isTest: true }
     });
 
     await enqueueInBatches(
@@ -79,7 +82,7 @@ export const refreshClinicCards = async (
       members.map((member) => member.id)
     );
 
-    return members.length;
+    return members.filter((member) => !member.isTest).length;
   } catch (error) {
     console.error("[wallet] could not queue the clinic's cards for refresh", {
       clinicId,

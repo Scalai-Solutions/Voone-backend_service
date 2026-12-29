@@ -1,6 +1,7 @@
 import { type PrismaClient } from "@prisma/client";
 
 import { BonoNotFoundError, BonoValidationError } from "../../common/errors/bono.errors";
+import { REAL_MEMBER } from "../members/test-member";
 import { bonoSessionCents } from "../onboarding/runtime/rules";
 import {
   createBonoPlanSchema,
@@ -16,6 +17,14 @@ import {
  * Member bonos snapshot the plan when they start, so nothing here rewrites history: editing
  * a plan changes what the NEXT bono looks like, never one a member is part-way through.
  */
+
+/**
+ * The count shown on a plan: real members only, so a test member trying a bono out never moves
+ * it. `removePlan` deliberately does NOT use this: a plan a test member holds still has history.
+ */
+const ISSUED_COUNT = {
+  select: { issued: { where: { member: REAL_MEMBER } } }
+} as const;
 
 const toCents = (euro: number): number => Math.round(euro * 100);
 
@@ -67,7 +76,7 @@ export const listPlans = async (prisma: PrismaClient, clinicId: string): Promise
   const plans = await prisma.bonoPlan.findMany({
     where: { clinicId },
     orderBy: [{ active: "desc" }, { createdAt: "asc" }],
-    include: { _count: { select: { issued: true } } }
+    include: { _count: ISSUED_COUNT }
   });
 
   return plans.map(planRow);
@@ -90,7 +99,7 @@ export const createPlan = async (
         pricePerSessionCents: bonoSessionCents(toCents(data.priceEuro), data.totalSessions),
         totalSessions: data.totalSessions
       },
-      include: { _count: { select: { issued: true } } }
+      include: { _count: ISSUED_COUNT }
     })
   );
 };
@@ -131,7 +140,7 @@ export const updatePlan = async (
         ...(data.totalSessions !== undefined && { totalSessions: data.totalSessions }),
         ...(data.active !== undefined && { active: data.active })
       },
-      include: { _count: { select: { issued: true } } }
+      include: { _count: ISSUED_COUNT }
     })
   );
 };
