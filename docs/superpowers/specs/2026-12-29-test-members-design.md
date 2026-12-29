@@ -1,6 +1,6 @@
 # Test members: real members that never count
 
-Status: draft v2 for Hritik's review, after a two-sided audit (backend and frontend) of v1. Nothing is built. Replaces `2026-12-07-sandbox-clinic-design.md` (the "Modo prueba" twin clinic).
+Status: approved and built. PR link added when the PR is opened. Replaces `2026-12-07-sandbox-clinic-design.md` (the "Modo prueba" twin clinic).
 Scope: backend (`Voone-backend_service`) and frontend (`Voone-frontend_service`).
 Marking: **(decided)** came from Hritik or the Voone team. **(my call)** is mine and open to correction.
 
