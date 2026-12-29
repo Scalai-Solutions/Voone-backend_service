@@ -12,10 +12,18 @@
  * Safe to repeat: wiping an already empty twin deletes nothing.
  *
  *   npx tsx scripts/wipe-sandbox-twins.ts                    # list the twins, change nothing
- *   npx tsx scripts/wipe-sandbox-twins.ts --apply            # wipe them
- *   npx tsx scripts/wipe-sandbox-twins.ts --apply --clinic <twinId> [--clinic <twinId> ...]
+ *   npx tsx scripts/wipe-sandbox-twins.ts --apply --confirm-database <host:port/name>
+ *   ... --clinic <twinId> [--clinic <twinId> ...]    # only these twins
+ *   ... --allow-unrevoked                            # wipe even when a wallet pass could not be voided
  *
- * With --apply it first prints the database host and name it is connected to (never the password).
+ * Every run prints the database host and name it is connected to (never the password). --apply
+ * refuses to start unless --confirm-database repeats that exact `host:port/name`, so the target is
+ * named by the operator and not inherited from whatever DATABASE_URL (or .env) happened to be set.
+ *
+ * A twin whose wallet passes could not all be voided at the provider (no credentials on this
+ * machine, a provider error) is NOT wiped: its rows are the only record of those passes, so a
+ * retry from a machine with credentials still can. --allow-unrevoked wipes it anyway, leaving the
+ * orphan passes behind. Any failed or skipped twin sets a non-zero exit code.
  */
 
 import "dotenv/config";
@@ -37,6 +45,10 @@ export interface WipeSandboxTwinsOptions {
   apply?: boolean;
   /** Where each line goes. Default `console.log`. */
   log?: (line: string) => void;
+  /** `host:port/name` the operator names; `apply` refuses unless it equals the connected one. */
+  confirmDatabase?: string;
+  /** Wipe a twin even when some of its wallet passes could not be voided. Default false. */
+  allowUnrevoked?: boolean;
   /** Restrict to these clinic ids (still only those that are twins). Default: every twin. */
   clinicIds?: string[];
   db?: PrismaClient;
@@ -50,6 +62,8 @@ export interface WipeSandboxTwinsResult {
   found: number;
   wiped: number;
   failed: number;
+  /** 1 when any twin failed or was skipped, else 0. What the CLI exits with. */
+  exitCode: number;
 }
 
 /** `host:port/name` of a connection string, never the user or password. */
@@ -71,6 +85,19 @@ export const describeDatabase = (rawUrl: string | undefined): string => {
   return `${host}${port}/${decodeURIComponent(url.pathname.replace(/^\//, ""))}`;
 };
 
+/** A connection string in an error message may carry the password. */
+const scrub = (text: string): string => text.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>");
+
+/** Name, Prisma error code when there is one, and the message with connection strings removed. */
+export const describeError = (error: unknown): string => {
+  if (!(error instanceof Error)) return scrub(String(error));
+
+  const code = (error as { code?: unknown }).code;
+  const message = scrub(error.message).replace(/\s+/g, " ").trim().slice(0, 300);
+
+  return `${error.name}${typeof code === "string" ? ` ${code}` : ""}: ${message}`;
+};
+
 const latest = (...dates: Array<Date | null | undefined>): Date | null =>
   dates.reduce<Date | null>(
     (newest, date) => (date && (!newest || date > newest) ? date : newest),
@@ -84,11 +111,24 @@ export const runWipeSandboxTwins = async (
   const log = options.log ?? ((line: string) => console.log(line));
   const db = options.db ?? prisma;
   const revoke = options.revoke ?? createRegistryRevoker(db);
+  const allowUnrevoked = options.allowUnrevoked ?? false;
 
   // Named before anything is read, let alone wiped. Throws when it cannot be named.
   const database = describeDatabase(options.databaseUrl ?? process.env.DATABASE_URL);
 
   log(`Connected to database: ${database}`);
+
+  // The hard gate, before any query: a write run must name the database it means to write to.
+  if (apply && options.confirmDatabase !== database) {
+    throw new Error(
+      `Refusing to wipe: --apply needs --confirm-database "${database}" (the database this run is ` +
+        `connected to). ${
+          options.confirmDatabase === undefined
+            ? "No --confirm-database was given."
+            : `Got "${options.confirmDatabase}".`
+        } Nothing was changed.`
+    );
+  }
 
   const twins = await db.clinic.findMany({
     where: {
@@ -100,6 +140,13 @@ export const runWipeSandboxTwins = async (
   });
 
   log(`${twins.length} sandbox twin clinic(s) found.`);
+
+  if (options.clinicIds) {
+    const found = new Set(twins.map((twin) => twin.id));
+    const ignored = options.clinicIds.filter((id) => !found.has(id));
+
+    if (ignored.length > 0) log(`ignored, not a sandbox twin: ${ignored.join(", ")}`);
+  }
 
   for (const twin of twins) {
     const where = { clinicId: twin.id };
@@ -125,15 +172,46 @@ export const runWipeSandboxTwins = async (
   if (!apply) {
     log("Dry run: nothing was wiped. Re-run with --apply to wipe these twins.");
 
-    return { apply, found: twins.length, wiped: 0, failed: 0 };
+    return { apply, found: twins.length, wiped: 0, failed: 0, exitCode: 0 };
   }
 
   let wiped = 0;
   let failed = 0;
 
   for (const twin of twins) {
+    // `revokeTwinWalletObjects` logs and swallows a provider that says no or throws, so the count
+    // is kept here, in the function it calls.
+    let unrevoked = 0;
+    const counting: RevokeWalletObject = async (ref) => {
+      try {
+        const revoked = await revoke(ref);
+
+        if (!revoked) unrevoked += 1;
+
+        return revoked;
+      } catch (error) {
+        unrevoked += 1;
+        throw error;
+      }
+    };
+
     try {
-      await revokeTwinWalletObjects(db, twin.id, revoke);
+      await revokeTwinWalletObjects(db, twin.id, counting);
+
+      if (unrevoked > 0 && !allowUnrevoked) {
+        failed += 1;
+        log(
+          `Skipped ${twin.id} "${twin.name}": ${unrevoked} wallet pass(es) could not be voided at the ` +
+            `provider, so its rows are kept (a retry from a machine with wallet credentials can still ` +
+            `void them). Pass --allow-unrevoked to wipe it anyway.`
+        );
+        continue;
+      }
+
+      if (unrevoked > 0) {
+        log(`Warning: ${twin.id} has ${unrevoked} wallet pass(es) left alive at the provider.`);
+      }
+
       await db.$transaction((tx: Prisma.TransactionClient) => wipeTwinRows(tx, twin.id), {
         timeout: WIPE_TIMEOUT_MS
       });
@@ -141,44 +219,64 @@ export const runWipeSandboxTwins = async (
       log(`Wiped ${twin.id} "${twin.name}".`);
     } catch (error) {
       failed += 1;
-      log(
-        `Failed ${twin.id} "${twin.name}": ${error instanceof Error ? error.name : String(error)}`
-      );
+      log(`Failed ${twin.id} "${twin.name}": ${describeError(error)}`);
     }
   }
 
   log(`${wiped} twin(s) wiped, ${failed} failed.`);
 
-  return { apply, found: twins.length, wiped, failed };
+  return { apply, found: twins.length, wiped, failed, exitCode: failed > 0 ? 1 : 0 };
 };
 
-const parseArguments = (argv: string[]): { apply: boolean; clinicIds?: string[] } => {
+export interface ParsedArguments {
+  apply: boolean;
+  allowUnrevoked: boolean;
+  confirmDatabase?: string;
+  clinicIds?: string[];
+}
+
+/** Throws on anything unknown, so a typo never runs as a different command. */
+export const parseArguments = (argv: string[]): ParsedArguments => {
   let apply = false;
+  let allowUnrevoked = false;
+  let confirmDatabase: string | undefined;
   const clinicIds: string[] = [];
+  const valueOf = (index: number, flag: string): string => {
+    const value = argv[index];
+
+    if (!value || value.startsWith("--")) throw new Error(`${flag} needs a value.`);
+
+    return value;
+  };
 
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
 
     if (argument === "--apply") {
       apply = true;
+    } else if (argument === "--allow-unrevoked") {
+      allowUnrevoked = true;
     } else if (argument === "--clinic") {
-      const id = argv[(index += 1)];
-
-      if (!id || id.startsWith("--")) throw new Error("--clinic needs a clinic id.");
-
-      clinicIds.push(id);
+      clinicIds.push(valueOf((index += 1), "--clinic"));
+    } else if (argument === "--confirm-database") {
+      confirmDatabase = valueOf((index += 1), "--confirm-database");
     } else {
       throw new Error(`Unknown argument: ${argument}`);
     }
   }
 
-  return { apply, ...(clinicIds.length > 0 ? { clinicIds } : {}) };
+  return {
+    apply,
+    allowUnrevoked,
+    ...(confirmDatabase !== undefined ? { confirmDatabase } : {}),
+    ...(clinicIds.length > 0 ? { clinicIds } : {})
+  };
 };
 
 const main = async (): Promise<void> => {
   const result = await runWipeSandboxTwins(parseArguments(process.argv.slice(2)));
 
-  if (result.failed > 0) process.exitCode = 1;
+  process.exitCode = result.exitCode;
 };
 
 // Only when run as a script, so importing `runWipeSandboxTwins` (the test does) starts nothing.

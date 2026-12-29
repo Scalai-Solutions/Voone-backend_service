@@ -8,7 +8,7 @@ import {
 } from "@prisma/client";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { runWipeSandboxTwins } from "../../scripts/wipe-sandbox-twins";
+import { parseArguments, runWipeSandboxTwins } from "../../scripts/wipe-sandbox-twins";
 import { assertLocalDatabaseUrl } from "../assert-local-database";
 
 /**
@@ -165,6 +165,7 @@ const lines = () => {
 };
 
 const URL = "postgresql://weekend:s3cret@localhost:5432/voone?schema=public";
+const DATABASE = "localhost:5432/voone";
 
 beforeEach(async () => {
   assertLocalDatabaseUrl(process.env.DATABASE_URL);
@@ -211,6 +212,7 @@ describe("wipe-sandbox-twins", () => {
       revoke: async () => true,
       log: out.log,
       apply: true,
+      confirmDatabase: DATABASE,
       databaseUrl: URL,
       clinicIds: [seeded.twinId]
     });
@@ -237,6 +239,7 @@ describe("wipe-sandbox-twins", () => {
       },
       log: out.log,
       apply: true,
+      confirmDatabase: DATABASE,
       databaseUrl: URL,
       // The real clinic's id is named too: it is not a twin, so it must be ignored.
       clinicIds: [seeded.twinId, seeded.realId]
@@ -278,6 +281,7 @@ describe("wipe-sandbox-twins", () => {
       revoke: async () => true,
       log: lines().log,
       apply: true,
+      confirmDatabase: DATABASE,
       databaseUrl: URL,
       clinicIds: [seeded.twinId]
     };
@@ -307,6 +311,7 @@ describe("wipe-sandbox-twins", () => {
       revoke: async () => true,
       log: out.log,
       apply: true,
+      confirmDatabase: DATABASE,
       databaseUrl: URL,
       clinicIds: [broken.id, seeded.twinId]
     });
@@ -314,5 +319,239 @@ describe("wipe-sandbox-twins", () => {
     expect(result).toMatchObject({ found: 2, wiped: 1, failed: 1 });
     expect((await census(seeded.twinId)).members).toBe(0);
     expect(out.text()).toContain("Centro wipe broken");
+  });
+
+  describe("wallet passes that could not be voided", () => {
+    const options = (revoke: () => Promise<boolean>, extra: object = {}) => ({
+      db,
+      revoke,
+      log: lines().log,
+      apply: true,
+      confirmDatabase: DATABASE,
+      databaseUrl: URL,
+      clinicIds: [seeded.twinId],
+      ...extra
+    });
+
+    it("a provider that says no keeps the twin's rows, fails the run and sets a non-zero exit", async () => {
+      const before = await census(seeded.twinId);
+      const out = lines();
+
+      const result = await runWipeSandboxTwins({ ...options(async () => false), log: out.log });
+
+      expect(result).toMatchObject({ found: 1, wiped: 0, failed: 1, exitCode: 1 });
+      expect(await census(seeded.twinId)).toEqual(before);
+      expect(out.text()).toContain("--allow-unrevoked");
+    });
+
+    it("a provider that throws is the same: rows kept, failed, non-zero exit", async () => {
+      const before = await census(seeded.twinId);
+
+      const result = await runWipeSandboxTwins(
+        options(async () => {
+          throw new Error("provider down");
+        })
+      );
+
+      expect(result).toMatchObject({ wiped: 0, failed: 1, exitCode: 1 });
+      expect(await census(seeded.twinId)).toEqual(before);
+    });
+
+    it("a retry that can void them then wipes it", async () => {
+      await runWipeSandboxTwins(options(async () => false));
+      const retry = await runWipeSandboxTwins(options(async () => true));
+
+      expect(retry).toMatchObject({ wiped: 1, failed: 0, exitCode: 0 });
+      expect((await census(seeded.twinId)).members).toBe(0);
+    });
+
+    it("--allow-unrevoked wipes anyway", async () => {
+      const result = await runWipeSandboxTwins(
+        options(async () => false, { allowUnrevoked: true })
+      );
+
+      expect(result).toMatchObject({ wiped: 1, failed: 0, exitCode: 0 });
+      expect((await census(seeded.twinId)).members).toBe(0);
+    });
+  });
+
+  describe("the target database", () => {
+    it.each([
+      ["no DATABASE_URL at all", undefined],
+      ["an unparseable one", "not a url"]
+    ])("refuses with %s and touches nothing", async (_label, databaseUrl) => {
+      const before = await census(seeded.twinId);
+      const revoke = vi.fn(async () => true);
+      const out = lines();
+
+      // The environment's own URL is what `undefined` falls back to: take it away for this run.
+      vi.stubEnv("DATABASE_URL", undefined);
+
+      try {
+        await expect(
+          runWipeSandboxTwins({
+            db,
+            revoke,
+            log: out.log,
+            apply: true,
+            confirmDatabase: DATABASE,
+            databaseUrl,
+            clinicIds: [seeded.twinId]
+          })
+        ).rejects.toThrow(/DATABASE_URL/);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      // Nothing was logged, queried or wiped: the check comes first.
+      expect(out.log).not.toHaveBeenCalled();
+      expect(revoke).not.toHaveBeenCalled();
+      expect(await census(seeded.twinId)).toEqual(before);
+    });
+
+    it("--apply without --confirm-database refuses, names the expected target and wipes nothing", async () => {
+      const before = await census(seeded.twinId);
+      const revoke = vi.fn(async () => true);
+
+      await expect(
+        runWipeSandboxTwins({
+          db,
+          revoke,
+          log: lines().log,
+          apply: true,
+          databaseUrl: URL,
+          clinicIds: [seeded.twinId]
+        })
+      ).rejects.toThrow(/--confirm-database "localhost:5432\/voone"/);
+
+      expect(revoke).not.toHaveBeenCalled();
+      expect(await census(seeded.twinId)).toEqual(before);
+    });
+
+    it("--apply with the wrong --confirm-database refuses and wipes nothing", async () => {
+      const before = await census(seeded.twinId);
+      const revoke = vi.fn(async () => true);
+
+      await expect(
+        runWipeSandboxTwins({
+          db,
+          revoke,
+          log: lines().log,
+          apply: true,
+          confirmDatabase: "db.example.com:5432/voone",
+          databaseUrl: URL,
+          clinicIds: [seeded.twinId]
+        })
+      ).rejects.toThrow(/Refusing to wipe/);
+
+      expect(revoke).not.toHaveBeenCalled();
+      expect(await census(seeded.twinId)).toEqual(before);
+    });
+
+    it("--apply with the right --confirm-database proceeds", async () => {
+      const result = await runWipeSandboxTwins({
+        db,
+        revoke: async () => true,
+        log: lines().log,
+        apply: true,
+        confirmDatabase: DATABASE,
+        databaseUrl: URL,
+        clinicIds: [seeded.twinId]
+      });
+
+      expect(result).toMatchObject({ wiped: 1, exitCode: 0 });
+    });
+
+    it("a dry run needs no confirmation and still prints the target", async () => {
+      const out = lines();
+
+      await runWipeSandboxTwins({ db, log: out.log, databaseUrl: URL, clinicIds: [seeded.twinId] });
+
+      expect(out.text()).toContain(`Connected to database: ${DATABASE}`);
+    });
+  });
+
+  it("logs --clinic ids that are not twins as ignored", async () => {
+    const out = lines();
+
+    await runWipeSandboxTwins({
+      db,
+      log: out.log,
+      databaseUrl: URL,
+      clinicIds: [seeded.twinId, seeded.realId, "no-such-clinic"]
+    });
+
+    expect(out.text()).toContain(`ignored, not a sandbox twin: ${seeded.realId}, no-such-clinic`);
+  });
+
+  it("logs a failure with its error code and without the connection string", async () => {
+    const out = lines();
+    const failing = Object.assign(
+      new Error("Can't reach postgresql://weekend:s3cret@db.example.com:5432/voone"),
+      { name: "PrismaClientKnownRequestError", code: "P1001" }
+    );
+    // The real client, except that the wipe's transaction fails the way a lost connection does.
+    const flaky = new Proxy(db, {
+      get: (target, property) => {
+        if (property === "$transaction") {
+          return async () => {
+            throw failing;
+          };
+        }
+
+        const value: unknown = Reflect.get(target, property);
+
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    });
+
+    const result = await runWipeSandboxTwins({
+      db: flaky,
+      revoke: async () => true,
+      log: out.log,
+      apply: true,
+      confirmDatabase: DATABASE,
+      databaseUrl: URL,
+      clinicIds: [seeded.twinId]
+    });
+
+    expect(result).toMatchObject({ failed: 1, exitCode: 1 });
+    expect(out.text()).toContain("PrismaClientKnownRequestError P1001: Can't reach <url>");
+    expect(out.text()).not.toContain("s3cret");
+  });
+});
+
+describe("parseArguments", () => {
+  it("defaults to a dry run", () => {
+    expect(parseArguments([])).toEqual({ apply: false, allowUnrevoked: false });
+  });
+
+  it("reads --apply, --allow-unrevoked, --confirm-database and repeated --clinic", () => {
+    expect(
+      parseArguments([
+        "--apply",
+        "--allow-unrevoked",
+        "--confirm-database",
+        "localhost:5432/voone",
+        "--clinic",
+        "a",
+        "--clinic",
+        "b"
+      ])
+    ).toEqual({
+      apply: true,
+      allowUnrevoked: true,
+      confirmDatabase: "localhost:5432/voone",
+      clinicIds: ["a", "b"]
+    });
+  });
+
+  it.each([
+    [["--bogus"], /Unknown argument: --bogus/],
+    [["--clinic"], /--clinic needs a value/],
+    [["--clinic", "--apply"], /--clinic needs a value/],
+    [["--confirm-database"], /--confirm-database needs a value/]
+  ])("aborts on %j", (argv, message) => {
+    expect(() => parseArguments(argv)).toThrow(message);
   });
 });
