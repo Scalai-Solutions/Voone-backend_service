@@ -16,6 +16,26 @@ export interface GuardException {
 
 export const GUARD_ALLOWLIST: readonly GuardException[] = [
   {
+    file: "scripts/wipe-sandbox-twins.ts",
+    snippetStartsWith: "db.member.count({ where })",
+    reason: "Maintenance script: counts the one sandbox twin's own members before wiping it."
+  },
+  {
+    file: "scripts/wipe-sandbox-twins.ts",
+    snippetStartsWith: "db.member.aggregate({ where, _max: { createdAt: true } })",
+    reason: "Maintenance script: newest member of the sandbox twin about to be wiped."
+  },
+  {
+    file: "scripts/wipe-sandbox-twins.ts",
+    snippetStartsWith: "db.pointsTransaction.aggregate({ where, _max: { createdAt: true } })",
+    reason: "Maintenance script: newest points activity of the sandbox twin about to be wiped."
+  },
+  {
+    file: "scripts/wipe-sandbox-twins.ts",
+    snippetStartsWith: "db.notification.aggregate({ where, _max: { createdAt: true } })",
+    reason: "Maintenance script: newest notification of the sandbox twin about to be wiped."
+  },
+  {
     file: "src/modules/billing/billing-event.service.ts",
     snippetStartsWith: 'tx.$queryRaw`SELECT 1 FROM "ClinicBilling"',
     reason: "Row lock on the clinic's billing record; reads no member data."
