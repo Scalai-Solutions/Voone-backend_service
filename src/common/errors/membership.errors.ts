@@ -79,6 +79,20 @@ export class MemberKindMismatchError extends AppError {
 }
 
 /**
+ * A staff add of a test member gave the email of another test member, with a phone that is not
+ * theirs. Updating that member would turn one tester into another, so nothing is written.
+ */
+export class MemberEmailInUseError extends AppError {
+  constructor() {
+    super("Ese email ya lo usa otro miembro de prueba. Usa otro email.", {
+      statusCode: 409,
+      code: "MEMBER_EMAIL_IN_USE",
+      expose: true
+    });
+  }
+}
+
+/**
  * Several members share the email of a staff add and no phone says which one is meant. Picking
  * one would rename whichever row the database returned first, so nothing is written.
  */

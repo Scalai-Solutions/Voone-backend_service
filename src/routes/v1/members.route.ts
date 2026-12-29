@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import {
   MemberKindMismatchError,
+  MemberEmailInUseError,
   MemberMatchAmbiguousError,
   MemberNotFoundError,
   MembershipValidationError
@@ -515,6 +516,8 @@ const requireEdge = createRequireEdge(config.EDGE_SHARED_SECRET);
  * - Any match of the other kind refuses the add: a test member and a real one never overwrite
  *   each other.
  * - The holder of the phone is the member: the phone is the identity, and it is unique.
+ * - A test member's email, given with a different phone, refuses a test add: two testers never
+ *   share one row.
  * - A shared email with no phone to tell its holders apart refuses the add.
  */
 const findStaffAddMatch = async (
@@ -539,6 +542,14 @@ const findStaffAddMatch = async (
     : undefined;
 
   if (phoneHolder) return phoneHolder;
+
+  // No holder of this phone, so every match is by email. A tester added with an email another
+  // tester already uses, under a phone that is not theirs, is a second tester: updating the first
+  // would rename and re-phone them.
+  if (input.isTest && input.phone && matches.some((match) => match.phone !== null)) {
+    throw new MemberEmailInUseError();
+  }
+
   if (matches.length > 1) throw new MemberMatchAmbiguousError();
 
   return matches[0] ?? null;

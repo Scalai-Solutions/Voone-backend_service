@@ -429,6 +429,65 @@ describe("a test member and a real person never overwrite each other", () => {
   );
 });
 
+describe("a second tester with a tester's email", () => {
+  const SECOND = { ...TESTER, name: "Tester Dos Prueba", phone: "655000012" };
+
+  it("answers 409 MEMBER_EMAIL_IN_USE and changes nothing", async () => {
+    const { id } = await createTester();
+    const before = await row(id);
+    const res = await staffAdd(SECOND);
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("MEMBER_EMAIL_IN_USE");
+    expect(res.body.message).toBe("Ese email ya lo usa otro miembro de prueba. Usa otro email.");
+    expect(await row(id)).toEqual(before);
+    expect(await memberCount()).toBe(1);
+  });
+
+  it("never records a referral for the refused tester", async () => {
+    const { id } = await createTester();
+    const referrer = await seed(true, { code: "REFKA" });
+    const res = await staffAdd({ ...SECOND, referralCode: referrer.code });
+
+    expect(res.status).toBe(409);
+    expect(await db.referral.count({ where: { clinicId: clinic.id } })).toBe(0);
+    expect(await row(id)).toMatchObject({ name: TESTER.name, phone: "+34655000001" });
+  });
+
+  it("is fine with another email, and with the same tester added again by phone", async () => {
+    const { id } = await createTester();
+    const other = await staffAdd({ ...SECOND, email: "tester.dos@creation.test" });
+    const again = await staffAdd({ ...TESTER, name: "Tester Uno Cambiado" });
+
+    expect(other.status).toBe(201);
+    expect(again.status).toBe(200);
+    expect((again.body.member as { id: string }).id).toBe(id);
+    expect(await row(id)).toMatchObject({ name: "Tester Uno Cambiado", signupCount: 2 });
+    expect(await memberCount()).toBe(2);
+  });
+
+  it("is fine for a tester added again with the same email and no phone", async () => {
+    const { id } = await createTester();
+    const res = await staffAdd({ ...TESTER, phone: undefined, name: "Tester Uno Cambiado" });
+
+    expect(res.status).toBe(200);
+    expect((res.body.member as { id: string }).id).toBe(id);
+    expect(await row(id)).toMatchObject({ phone: "+34655000001", signupCount: 2 });
+  });
+
+  it("does not apply to a real member, whose email match is still an update", async () => {
+    const real = await seed(false, { email: "real.shared@creation.test", phone: "+34655000013" });
+    const res = await staffAdd({
+      name: "Clienta Real Tres",
+      email: "real.shared@creation.test",
+      phone: "655000014"
+    });
+
+    expect(res.status).toBe(200);
+    expect(await row(real.id)).toMatchObject({ name: "Clienta Real Tres", phone: "+34655000014" });
+  });
+});
+
 describe("a staff add that matches several members of its own kind", () => {
   it.each([true, false])(
     "updates the holder of the phone, never the other (%s)",

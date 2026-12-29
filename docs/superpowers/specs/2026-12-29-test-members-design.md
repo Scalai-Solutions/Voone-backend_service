@@ -49,6 +49,7 @@ v1 allowed owner and manager to mark or unmark an existing member. The audit sho
 ### R2. Identity: a test member can never overwrite or capture a real person
 
 - Staff add with `isTest` compares the match by email or phone with the request. If the matched member's flag differs, the route answers 409 and writes nothing (never updates a real member to test, or a test member to real).
+- Staff adds of test members and member PATCH keep emails apart too: a PATCH to an email a live member of the other kind holds answers 409 `MEMBER_KIND_MISMATCH`, and a staff test add whose email is another test member's, with a phone that is not theirs, answers 409 `MEMBER_EMAIL_IN_USE` (the same tester added again by phone is still a 200 update; a created member is a 201).
 - A public sign-up whose phone or email matches a test member answers 409 with a plain message; it does not bump the test row's counters or silently skip the client's pass. Staff delete the test member and the client signs up.
 - Test members should use the tester's own phone or email, because they must receive the pass and the messages.
 
