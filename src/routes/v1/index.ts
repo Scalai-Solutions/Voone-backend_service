@@ -133,7 +133,7 @@ v1Router.use(templatesRouter);
 v1Router.use(
   createNotificationsRouter({
     notifications: notificationService,
-    // Saved audiences count through the same resolveSegment a send uses, so the two agree.
+    // Saved audiences match members as a send does, less the test members (countSegment).
     audiences: new AudienceService(prisma, notificationService)
   })
 );

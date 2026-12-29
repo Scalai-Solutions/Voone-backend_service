@@ -73,11 +73,15 @@ afterAll(async () => {
 });
 
 describe("member creation routes when the clinic's payment is not in order", () => {
-  it("refuses a staff-entered member with 402 and creates nobody", async () => {
+  it.each([
+    ["real", {}],
+    ["test", { isTest: true }]
+  ])("refuses a staff-entered %s member with 402 and creates nobody", async (_kind, flag) => {
     const result = await post(`/clinics/${SLUG}/members/pass`, {
       name: "Verónica Navarro Gil",
       email: "veronica@example.test",
-      phone: "612345678"
+      phone: "612345678",
+      ...flag
     });
 
     expect(result.status).toBe(402);

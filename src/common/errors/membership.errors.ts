@@ -63,6 +63,70 @@ export class MemberPhoneTakenError extends AppError {
   }
 }
 
+/**
+ * The email or phone of a staff add belongs to a member of the other kind: a test member where a
+ * real one was being added, or the reverse. Nothing is written, so neither can overwrite the other.
+ */
+export class MemberKindMismatchError extends AppError {
+  constructor(requestedTest: boolean) {
+    super(
+      requestedTest
+        ? "Ese email o móvil ya pertenece a un cliente real de este centro. Usa otros datos para el miembro de prueba."
+        : "Ese email o móvil pertenece a un miembro de prueba de este centro. Elimínalo antes de añadir al cliente.",
+      { statusCode: 409, code: "MEMBER_KIND_MISMATCH", expose: true }
+    );
+  }
+}
+
+/**
+ * A staff add of a test member gave the email of another test member, with a phone that is not
+ * theirs. Updating that member would turn one tester into another, so nothing is written.
+ */
+export class MemberEmailInUseError extends AppError {
+  constructor() {
+    super("Ese email ya lo usa otro miembro de prueba. Usa otro email.", {
+      statusCode: 409,
+      code: "MEMBER_EMAIL_IN_USE",
+      expose: true
+    });
+  }
+}
+
+/**
+ * Several members share the email of a staff add and no phone says which one is meant. Picking
+ * one would rename whichever row the database returned first, so nothing is written.
+ */
+export class MemberMatchAmbiguousError extends AppError {
+  constructor() {
+    super("Varias personas de este centro comparten ese email. Indica el móvil de la persona.", {
+      statusCode: 409,
+      code: "MEMBER_MATCH_AMBIGUOUS",
+      expose: true
+    });
+  }
+}
+
+/** A sign-up gave the phone or email of a test member, who must not stand in for a real person. */
+export class TestMemberContactError extends AppError {
+  constructor() {
+    super(
+      "Ese móvil o email está asignado a un miembro de prueba de este centro. Pide en recepción que lo eliminen para poder darte de alta.",
+      { statusCode: 409, code: "TEST_MEMBER_CONTACT", expose: true }
+    );
+  }
+}
+
+/** The body carries `isTest` where the flag can never be set: public sign-up and member edits. */
+export class TestFlagNotAllowedError extends AppError {
+  constructor() {
+    super("isTest: no permitido", {
+      statusCode: 400,
+      code: "TEST_FLAG_NOT_ALLOWED",
+      expose: true
+    });
+  }
+}
+
 /** The slug is already taken. Slugs are printed on posters, so they cannot be reassigned. */
 export class ClinicSlugTakenError extends AppError {
   constructor(slug: string) {

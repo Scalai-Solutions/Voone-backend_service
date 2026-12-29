@@ -128,6 +128,13 @@ export const birthDateFromInput = (
   return date;
 };
 
+/** A date of birth as every surface that collects one accepts it. */
+export const birthDateSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Introduce una fecha de nacimiento válida")
+  .transform(birthDateFromInput);
+
 /**
  * The sign-up form contract. Messages are Spanish because the form renders them verbatim;
  * the machine-readable half is the error `code` on the thrown AppError.
@@ -204,12 +211,7 @@ export const membershipSignupSchema = z
      * route requires it (see qrSignupRequirementMissing) and refuses anyone under 16.
      * birthYear remains accepted only for older clients and is converted to a fallback.
      */
-    birthDate: z
-      .string()
-      .trim()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, "Introduce una fecha de nacimiento válida")
-      .transform(birthDateFromInput)
-      .optional(),
+    birthDate: birthDateSchema.optional(),
 
     birthYear: z.coerce
       .number("Introduce un año de nacimiento válido")
@@ -322,7 +324,8 @@ export const qrSignupRequirementMissing = (
  *
  * Consent fields and provenance are deliberately absent: staff cannot consent on a
  * client's behalf, and how a member was collected is a fact about their sign-up, not an
- * editable preference.
+ * editable preference. So is `isTest`: set once at creation, and the route refuses a body that
+ * carries it (refuseTestFlag).
  */
 export const memberUpdateSchema = z
   .object({
@@ -364,12 +367,7 @@ export const memberUpdateSchema = z
       .max(254, "El email es demasiado largo")
       .pipe(z.string().email("Introduce un email válido"))
       .nullish(),
-    birthDate: z
-      .string()
-      .trim()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, "Introduce una fecha de nacimiento válida")
-      .transform(birthDateFromInput)
-      .nullish(),
+    birthDate: birthDateSchema.nullish(),
     sex: memberSexSchema.nullish()
   })
   .refine(

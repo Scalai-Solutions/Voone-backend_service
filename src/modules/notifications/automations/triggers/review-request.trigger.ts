@@ -1,5 +1,6 @@
 import { AutomationEvent, NotificationType, type PrismaClient } from "@prisma/client";
 
+import { REAL_MEMBER } from "../../../members/test-member";
 import { isSandboxClinic } from "../../../sandbox/sandbox.guard";
 import { resolveAutomations } from "../automation-settings.service";
 import { timingValue } from "../catalog";
@@ -54,7 +55,8 @@ export const membersDueForReview = async (
   const [totals, alreadyAsked] = await Promise.all([
     prisma.paidVisit.groupBy({
       by: ["memberId"],
-      where: { clinicId, memberId: { in: [...memberIds] }, voidedAt: null },
+      // A test member is never asked: the request carries a real Google-review link.
+      where: { clinicId, memberId: { in: [...memberIds] }, voidedAt: null, member: REAL_MEMBER },
       _count: { _all: true },
       having: { memberId: { _count: { gte: minVisits } } }
     }),
@@ -87,7 +89,8 @@ export class ReviewRequestNotifier {
 
   async notifyIfDue(input: { memberId: string; clinicId: string }) {
     // A review request asks for a Google review of the REAL clinic (the address is copied into
-    // the twin's settings), so a test visit must never queue one.
+    // the twin's settings), so a test visit must never queue one. The same goes for a test
+    // member in the real clinic: membersDueForReview leaves them out below.
     if (await isSandboxClinic(this.prisma, input.clinicId)) return null;
 
     const rows = await this.prisma.clinicAutomation.findMany({

@@ -13,6 +13,12 @@ import {
   startOfMonthIn,
   startOfNextMonthIn
 } from "../../common/utils/zoned-month";
+import {
+  NOT_TEST_ONLY_NOTIFICATION,
+  REAL_MEMBER,
+  REAL_VISIT_MEMBER,
+  REFERRAL_BOTH_REAL
+} from "../members/test-member";
 import { GOOGLE_MIN_RATING } from "../review-feedback/review-feedback";
 import { isDoublePointsPerk } from "../onboarding/runtime/rules";
 import { inRounds } from "./dashboard.service";
@@ -49,7 +55,8 @@ export interface ClinicMetricsRow {
 
 /**
  * Every clinic's figures added together, for the Voone admin's metrics panel. Sandbox clinics
- * ("Modo prueba" twins) are left out everywhere: their members and visits are not real.
+ * ("Modo prueba" twins) are left out everywhere: their members and visits are not real. So are
+ * test members (Member.isTest) of a real clinic, and everything they did.
  * "This month" is the Madrid calendar month, as on the clinic dashboard.
  */
 export interface PlatformMetrics {
@@ -101,8 +108,11 @@ export class PlatformMetricsService {
     const at = this.now();
     const monthStart = startOfMonthIn(CLINIC_TIME_ZONE, at);
     const inMonth = { gte: monthStart, lt: startOfNextMonthIn(CLINIC_TIME_ZONE, at) };
-    const member = { erasedAt: null, clinic: REAL_CLINIC };
-    const visit = { voidedAt: null, clinic: REAL_CLINIC };
+    const member = { erasedAt: null, clinic: REAL_CLINIC, ...REAL_MEMBER };
+    const visit = { voidedAt: null, clinic: REAL_CLINIC, ...REAL_VISIT_MEMBER };
+    // Per-member rows the shared filters above do not reach: rewards, ledger, reviews.
+    const ofRealMember = { clinic: REAL_CLINIC, ...REAL_VISIT_MEMBER };
+    const realReferral = { clinic: REAL_CLINIC, ...REFERRAL_BOTH_REAL };
 
     const [
       clinics,
@@ -149,26 +159,26 @@ export class PlatformMetricsService {
           where: { ...visit, occurredAt: inMonth },
           _sum: { paidCents: true }
         }),
-      () => this.prisma.memberReward.count({ where: { clinic: REAL_CLINIC } }),
+      () => this.prisma.memberReward.count({ where: ofRealMember }),
       () =>
         this.prisma.memberReward.count({
-          where: { clinic: REAL_CLINIC, redeemedAt: { not: null } }
+          where: { ...ofRealMember, redeemedAt: { not: null } }
         }),
-      () => this.prisma.memberReward.count({ where: { clinic: REAL_CLINIC, redeemedAt: inMonth } }),
+      () => this.prisma.memberReward.count({ where: { ...ofRealMember, redeemedAt: inMonth } }),
       () =>
         this.prisma.pointsTransaction.count({
-          where: { clinic: REAL_CLINIC, kind: PointsTransactionKind.REDEEM }
+          where: { ...ofRealMember, kind: PointsTransactionKind.REDEEM }
         }),
       () =>
         this.prisma.pointsTransaction.count({
-          where: { clinic: REAL_CLINIC, kind: PointsTransactionKind.REDEEM, createdAt: inMonth }
+          where: { ...ofRealMember, kind: PointsTransactionKind.REDEEM, createdAt: inMonth }
         }),
       // A double-points perk is "redeemed" by the visit that spends it, not handed over at the
       // desk: the clinic overview leaves it out of rewards redeemed, and so does this.
       () =>
         this.prisma.memberReward.findMany({
           where: {
-            clinic: REAL_CLINIC,
+            ...ofRealMember,
             kind: MemberRewardKind.VENTAJA,
             redeemedAt: { not: null }
           },
@@ -180,35 +190,35 @@ export class PlatformMetricsService {
         this.prisma.notification.count({
           where: {
             clinic: REAL_CLINIC,
+            ...NOT_TEST_ONLY_NOTIFICATION,
             type: NotificationType.BROADCAST,
             status: { in: [NotificationStatus.SENT, NotificationStatus.PARTIAL_FAILED] }
           }
         }),
-      () => this.prisma.referral.count({ where: { clinic: REAL_CLINIC } }),
-      () =>
-        this.prisma.referral.count({ where: { clinic: REAL_CLINIC, countedAt: { not: null } } }),
+      () => this.prisma.referral.count({ where: realReferral }),
+      () => this.prisma.referral.count({ where: { ...realReferral, countedAt: { not: null } } }),
       () =>
         this.prisma.reviewFeedback.count({
-          where: { clinic: REAL_CLINIC, sentAt: { not: null } }
+          where: { ...ofRealMember, sentAt: { not: null } }
         }),
       () =>
         this.prisma.reviewFeedback.groupBy({
           by: ["rating"],
-          where: { clinic: REAL_CLINIC, rating: { not: null } },
+          where: { ...ofRealMember, rating: { not: null } },
           orderBy: { rating: "asc" },
           _count: { _all: true }
         }),
       () =>
         this.prisma.reviewFeedback.count({
           where: {
-            clinic: REAL_CLINIC,
+            ...ofRealMember,
             rating: GOOGLE_MIN_RATING,
             googleClickedAt: { not: null }
           }
         }),
       () =>
         this.prisma.reviewFeedback.count({
-          where: { clinic: REAL_CLINIC, comment: { not: null } }
+          where: { ...ofRealMember, comment: { not: null } }
         }),
       () =>
         this.prisma.member.groupBy({
@@ -227,7 +237,7 @@ export class PlatformMetricsService {
       () =>
         this.prisma.referral.groupBy({
           by: ["clinicId"],
-          where: { clinic: REAL_CLINIC, countedAt: { not: null } },
+          where: { ...realReferral, countedAt: { not: null } },
           orderBy: { clinicId: "asc" },
           _count: { _all: true }
         }),
@@ -235,7 +245,7 @@ export class PlatformMetricsService {
         this.prisma.reviewFeedback.groupBy({
           by: ["clinicId"],
           where: {
-            clinic: REAL_CLINIC,
+            ...ofRealMember,
             rating: GOOGLE_MIN_RATING,
             googleClickedAt: { not: null }
           },
@@ -346,6 +356,7 @@ export class PlatformMetricsService {
       WITH spend AS (
         SELECT v."memberId", SUM(v."paidCents")::bigint AS paid
         FROM "PaidVisit" v
+        JOIN "Member" vm ON vm."id" = v."memberId" AND vm."isTest" = false
         WHERE v."voidedAt" IS NULL
         GROUP BY v."memberId"
       )
@@ -355,7 +366,7 @@ export class PlatformMetricsService {
       FROM "Member" m
       JOIN "Clinic" c ON c."id" = m."clinicId" AND c."isSandbox" = false
       LEFT JOIN spend s ON s."memberId" = m."id"
-      WHERE m."erasedAt" IS NULL
+      WHERE m."erasedAt" IS NULL AND m."isTest" = false
       GROUP BY 1
       ORDER BY members DESC, tier ASC
     `;
@@ -372,6 +383,7 @@ export class PlatformMetricsService {
              COUNT(*) FILTER (WHERE d."sentAt" >= ${monthStart})::bigint AS "sentThisMonth"
       FROM "NotificationDelivery" d
       JOIN "Notification" n ON n."id" = d."notificationId"
+      JOIN "Member" dm ON dm."id" = d."memberId" AND dm."isTest" = false
       JOIN "Clinic" c ON c."id" = n."clinicId" AND c."isSandbox" = false
       WHERE d."status"::text IN ${DELIVERED}
       GROUP BY n."clinicId", n."type"

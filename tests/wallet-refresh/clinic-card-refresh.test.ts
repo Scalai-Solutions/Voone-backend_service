@@ -9,9 +9,11 @@ const noClasses = async (): Promise<void> => undefined;
 
 describe("refreshClinicCards", () => {
   it("queues one sync per member of the clinic that holds a wallet pass", async () => {
-    const find = vi
-      .spyOn(prisma.member, "findMany")
-      .mockResolvedValue([{ id: "m1" }, { id: "m2" }, { id: "m3" }] as never);
+    const find = vi.spyOn(prisma.member, "findMany").mockResolvedValue([
+      { id: "m1", isTest: false },
+      { id: "m2", isTest: false },
+      { id: "m3", isTest: false }
+    ] as never);
     const enqueued: string[] = [];
     const queue = {
       enqueueMemberSync: async (id: string) => void enqueued.push(id),
@@ -22,7 +24,7 @@ describe("refreshClinicCards", () => {
     expect(enqueued).toEqual(["m1", "m2", "m3"]);
     expect(find).toHaveBeenCalledWith({
       where: { clinicId: "clinic-1", erasedAt: null, walletObjects: { some: {} } },
-      select: { id: true }
+      select: { id: true, isTest: true }
     });
     find.mockRestore();
   });

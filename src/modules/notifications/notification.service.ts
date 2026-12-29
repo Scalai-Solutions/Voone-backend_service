@@ -17,6 +17,7 @@ import {
 } from "../../common/errors/wallet.errors";
 import type { WalletPassEngine } from "../../wallet/engine/wallet-pass.engine";
 import { hasPermission, PERMISSIONS } from "../auth/rbac";
+import { NOT_TEST_ONLY_NOTIFICATION, REAL_MEMBER, REAL_VISIT_MEMBER } from "../members/test-member";
 import { displayPoints } from "../onboarding/runtime/points-unit";
 import {
   NotificationForbiddenError,
@@ -73,6 +74,14 @@ const MANUAL_NOTIFICATION_TYPES = new Set<NotificationType>([
   NotificationType.SEGMENT,
   NotificationType.SINGLE
 ]);
+
+/** Whether a stored segment was made for test members only (it holds the criterion itself). */
+const isTestOnlySegment = (segmentJson: Prisma.JsonValue | null): boolean =>
+  typeof segmentJson === "object" &&
+  segmentJson !== null &&
+  !Array.isArray(segmentJson) &&
+  segmentJson.testOnly === true;
+
 export interface NotificationActor {
   userId?: string;
   clinicId?: string;
@@ -235,7 +244,7 @@ export class NotificationService {
       clinicId,
       actor,
       "BROADCAST_CREATED",
-      await this.memberCount(clinicId)
+      await this.realMemberCount(clinicId)
     );
     await this.jobs.enqueueNotification(notification.id, this.delayFor(input.scheduledAt));
 
@@ -298,7 +307,7 @@ export class NotificationService {
       clinicId,
       actor,
       "SEGMENT_CREATED",
-      members.length,
+      members.filter((member) => !member.isTest).length,
       input.segment
     );
 
@@ -334,7 +343,7 @@ export class NotificationService {
   ) {
     const member = await this.prisma.member.findFirst({
       where: { id: memberId, erasedAt: null },
-      select: { id: true, clinicId: true, consentMarketing: true }
+      select: { id: true, clinicId: true, consentMarketing: true, isTest: true }
     });
 
     if (!member) throw new NotificationNotFoundError("Member not found");
@@ -387,7 +396,13 @@ export class NotificationService {
       include: { deliveries: { select: { id: true } } }
     });
 
-    await this.audit(notification.id, member.clinicId, actor, "SINGLE_CREATED", 1);
+    await this.audit(
+      notification.id,
+      member.clinicId,
+      actor,
+      "SINGLE_CREATED",
+      member.isTest ? 0 : 1
+    );
     await Promise.all(
       notification.deliveries.map((delivery) => this.jobs.enqueueDelivery(delivery.id))
     );
@@ -806,7 +821,8 @@ export class NotificationService {
    * Called by the worker once a notification (broadcast) job has used its last attempt.
    *
    * A notification still QUEUED or PROCESSING is closed: PARTIAL_FAILED (counted, as
-   * refreshNotificationStatus does) when some delivery already went out, FAILED otherwise.
+   * refreshNotificationStatus does) when some delivery already went out, FAILED otherwise,
+   * judged on the same deliveries as there (see decidingDeliveries).
    * Deliveries still in flight are not cancelled; when they finish, refreshNotificationStatus
    * moves the status on from there. Anything else (SENT, PARTIAL_FAILED, FAILED, CANCELLED)
    * is left alone: a failed Google class message has already marked the notification FAILED.
@@ -824,10 +840,7 @@ export class NotificationService {
         return;
       }
 
-      const deliveries = await this.prisma.notificationDelivery.findMany({
-        where: { notificationId },
-        select: { status: true }
-      });
+      const deliveries = await this.decidingDeliveries(notificationId);
       const wentOut = deliveries.some(
         (delivery) =>
           delivery.status === NotificationDeliveryStatus.SENT ||
@@ -845,7 +858,7 @@ export class NotificationService {
       });
 
       if (claimed.count > 0 && nextStatus === NotificationStatus.PARTIAL_FAILED) {
-        await this.countManualNotification(notification.clinicId, notification.type);
+        await this.countManualNotification(notificationId);
       }
     } catch (error) {
       console.error("[notifications] could not close an exhausted notification", {
@@ -1235,13 +1248,32 @@ export class NotificationService {
     return savedLocations;
   }
 
+  /** Who a segment send reaches, test members included. For a figure, use countSegment. */
   async resolveSegment(clinicId: string, segment: NotificationSegmentInput) {
+    return this.matchSegment(clinicId, segment);
+  }
+
+  /** How many real members a segment matches: the figure a clinic is shown. */
+  async countSegment(clinicId: string, segment: NotificationSegmentInput): Promise<number> {
+    // A test-only segment is made of test members, which are never counted.
+    if (segment.testOnly) return 0;
+
+    return (await this.matchSegment(clinicId, segment, REAL_MEMBER)).length;
+  }
+
+  private async matchSegment(
+    clinicId: string,
+    segment: NotificationSegmentInput,
+    only: Prisma.MemberWhereInput = {}
+  ) {
     const members = await this.prisma.member.findMany({
       where: {
+        ...only,
         clinicId,
         erasedAt: null,
         // A segment is a manual send, so only members who consented.
         consentMarketing: true,
+        ...(segment.testOnly ? { isTest: true } : {}),
         ...(segment.tier ? { tier: segment.tier } : {}),
         ...(segment.sex ? { sex: segment.sex } : {}),
         ...(segment.joinedAfter ? { createdAt: { gte: segment.joinedAfter } } : {}),
@@ -1313,7 +1345,9 @@ export class NotificationService {
         clinicId,
         type: NotificationType.BROADCAST,
         createdAt: { gte: new Date(Date.now() - BROADCAST_WINDOW_MS) },
-        status: { not: NotificationStatus.CANCELLED }
+        status: { not: NotificationStatus.CANCELLED },
+        // A broadcast only test members received is a trial, not one of the clinic's sends.
+        ...NOT_TEST_ONLY_NOTIFICATION
       }
     });
 
@@ -1348,8 +1382,9 @@ export class NotificationService {
     return walletClass;
   }
 
-  private async memberCount(clinicId: string): Promise<number> {
-    return this.prisma.member.count({ where: { clinicId, erasedAt: null } });
+  /** The clinic's membership as a figure; a broadcast itself goes to every synced card. */
+  private async realMemberCount(clinicId: string): Promise<number> {
+    return this.prisma.member.count({ where: { clinicId, erasedAt: null, ...REAL_MEMBER } });
   }
 
   private async audit(
@@ -1393,6 +1428,23 @@ export class NotificationService {
     });
   }
 
+  /**
+   * The deliveries that decide what became of a notification: the real members' when it has any,
+   * so a test card can neither rescue, spoil nor hold up a real send; all of them when it went
+   * only to test members.
+   */
+  private async decidingDeliveries(
+    notificationId: string
+  ): Promise<Array<{ status: NotificationDeliveryStatus }>> {
+    const deliveries = await this.prisma.notificationDelivery.findMany({
+      where: { notificationId },
+      select: { status: true, member: { select: { isTest: true } } }
+    });
+    const real = deliveries.filter((delivery) => !delivery.member.isTest);
+
+    return real.length > 0 ? real : deliveries;
+  }
+
   private async refreshNotificationStatus(
     notificationId: string,
     notificationRecord?: {
@@ -1406,10 +1458,7 @@ export class NotificationService {
 
     if (!notification) throw new NotificationNotFoundError();
 
-    const deliveries = await this.prisma.notificationDelivery.findMany({
-      where: { notificationId },
-      select: { status: true }
-    });
+    const deliveries = await this.decidingDeliveries(notificationId);
 
     if (deliveries.some((delivery) => delivery.status === NotificationDeliveryStatus.QUEUED)) {
       return;
@@ -1475,7 +1524,7 @@ export class NotificationService {
       nextStatus === NotificationStatus.SENT ||
       nextStatus === NotificationStatus.PARTIAL_FAILED
     ) {
-      await this.countManualNotification(notification.clinicId, notification.type);
+      await this.countManualNotification(notificationId);
     }
   }
 
@@ -1491,13 +1540,17 @@ export class NotificationService {
     // An older broadcast (shared Google class message) counts as the whole membership; a
     // per-member one is just its deliveries, like a segment.
     if (notification.type === NotificationType.BROADCAST && !perMemberBroadcast) {
-      const total = await this.memberCount(notification.clinicId);
+      const total = await this.realMemberCount(notification.clinicId);
 
       if (notification.status === NotificationStatus.PARTIAL_FAILED) {
         // The class message went to everyone on Google; what failed are the per-member Apple
-        // deliveries.
+        // deliveries. Real members only, as the total is.
         const failed = await this.prisma.notificationDelivery.count({
-          where: { notificationId: notification.id, status: NotificationDeliveryStatus.FAILED }
+          where: {
+            notificationId: notification.id,
+            status: NotificationDeliveryStatus.FAILED,
+            ...REAL_VISIT_MEMBER
+          }
         });
 
         return { total, sent: Math.max(0, total - failed), downgraded: 0, failed, skipped: 0 };
@@ -1514,11 +1567,15 @@ export class NotificationService {
       };
     }
 
-    const rows = await this.prisma.notificationDelivery.groupBy({
-      by: ["status"],
-      where: { notificationId: notification.id },
-      _count: { _all: true }
-    });
+    // Real members only, as every figure; a test-only send shows its own deliveries instead.
+    const byStatus = (isTest: boolean) =>
+      this.prisma.notificationDelivery.groupBy({
+        by: ["status"],
+        where: { notificationId: notification.id, member: { isTest } },
+        _count: { _all: true }
+      });
+    const real = await byStatus(false);
+    const rows = real.length > 0 ? real : await byStatus(true);
     const count = (status: NotificationDeliveryStatus) =>
       rows.find((row) => row.status === status)?._count._all ?? 0;
 
@@ -1531,11 +1588,27 @@ export class NotificationService {
     };
   }
 
-  private async countManualNotification(clinicId: string, type: NotificationType): Promise<void> {
-    if (!MANUAL_NOTIFICATION_TYPES.has(type)) return;
+  /**
+   * Counts a finished hand-written send towards the clinic's month, unless it reached only test
+   * members. Decided from its deliveries as they are now: every flow writes them before the first
+   * one can finish, and an empty segment (none at all) counts as it always has. A send made for
+   * test members only (`testOnly` in its segment) never counts, even when it matched nobody and
+   * so has no deliveries to say so.
+   */
+  private async countManualNotification(notificationId: string): Promise<void> {
+    const counted = await this.prisma.notification.findFirst({
+      where: {
+        id: notificationId,
+        type: { in: [...MANUAL_NOTIFICATION_TYPES] },
+        ...NOT_TEST_ONLY_NOTIFICATION
+      },
+      select: { clinicId: true, segmentJson: true }
+    });
+
+    if (!counted || isTestOnlySegment(counted.segmentJson)) return;
 
     await this.prisma.clinic.update({
-      where: { id: clinicId },
+      where: { id: counted.clinicId },
       data: { notificationsUsedThisMonth: { increment: 1 } }
     });
   }

@@ -4,6 +4,7 @@ import {
   ReviewFeedbackNotFoundError,
   ReviewFeedbackValidationError
 } from "../../common/errors/review-feedback.errors";
+import { REAL_VISIT_MEMBER } from "../members/test-member";
 import {
   GOOGLE_MIN_RATING,
   normalizeComment,
@@ -158,7 +159,7 @@ export class ReviewFeedbackService {
     cursor?: string
   ): Promise<{ items: RatedFeedbackItem[]; nextCursor: string | null }> {
     const rows = await this.prisma.reviewFeedback.findMany({
-      where: { clinicId, rating: { not: null }, ratedAt: { not: null } },
+      where: { clinicId, rating: { not: null }, ratedAt: { not: null }, ...REAL_VISIT_MEMBER },
       orderBy: [{ ratedAt: "desc" }, { id: "desc" }],
       take: FEEDBACK_PAGE_SIZE + 1,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),

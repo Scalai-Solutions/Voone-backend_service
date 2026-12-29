@@ -17,6 +17,11 @@ import { createRequireStaffKey } from "../../common/middleware/staff-key";
 import { config } from "../../config/env";
 import { memberUpdateSchema } from "../../modules/members/membership.schema";
 import type { MemberDirectoryService } from "../../modules/members/member-directory.service";
+import {
+  parseMemberKind,
+  refuseTestFlag,
+  type MemberKind
+} from "../../modules/members/test-member";
 import type { CardRef } from "../../wallet/engine/wallet-pass-provider.interface";
 
 export interface MemberDirectoryRouterDeps {
@@ -52,9 +57,22 @@ const listQuery = z.object({
   q: z.string().trim().min(1).max(100).optional(),
   /** A tier label as the list shows it; see MemberDirectoryService.tiers. */
   tier: z.string().trim().min(1).max(100).optional(),
+  /** real, test or all (the default); a value it does not know is read as the default. */
+  kind: z
+    .unknown()
+    .optional()
+    .transform((value) => parseMemberKind(value, "all")),
   // Bounded so one request cannot ask for a whole database.
   limit: z.coerce.number().int().positive().max(200).default(50),
   offset: z.coerce.number().int().nonnegative().default(0)
+});
+
+/** The tiers are counted over real members unless the screen asks for the test ones. */
+const tiersQuery = z.object({
+  kind: z
+    .unknown()
+    .optional()
+    .transform((value) => parseMemberKind(value, "real"))
 });
 
 const clinicQuery = z.object({ clinicId: z.string().min(1, "clinicId is required") });
@@ -72,19 +90,48 @@ const parse = <T>(schema: z.ZodType<T>, value: unknown): T => {
 };
 
 /**
- * One page of members, with the number matching the same filter in X-Total-Count.
+ * The clinic's real and test member counts, for the screen's real/test switch. Clinic-wide:
+ * they ignore the search, the tier and the kind the page is showing.
+ */
+const setKindCountHeaders = async (
+  res: Response,
+  directory: MemberDirectoryService,
+  clinicId: string
+) => {
+  const { real, test } = await directory.kindCounts(clinicId);
+
+  res.setHeader("X-Real-Count", String(real));
+  res.setHeader("X-Test-Count", String(test));
+};
+
+/**
+ * One page of members, with the number matching the same filter (kind included) in
+ * X-Total-Count, and the clinic's real and test totals in X-Real-Count and X-Test-Count.
  *
- * A header rather than a wrapped body: the body stays the array every existing caller reads,
- * and a screen that pages by number reads the total alongside it.
+ * Headers rather than a wrapped body: the body stays the array every existing caller reads,
+ * and a screen that pages by number reads the totals alongside it.
  */
 const sendMemberPage = async (
   res: Response,
   directory: MemberDirectoryService,
-  options: { clinicId: string; query?: string; tier?: string; limit: number; offset: number }
+  options: {
+    clinicId: string;
+    query?: string;
+    tier?: string;
+    kind: MemberKind;
+    limit: number;
+    offset: number;
+  }
 ) => {
   const [members, total] = await Promise.all([
     directory.list(options),
-    directory.count({ clinicId: options.clinicId, query: options.query, tier: options.tier })
+    directory.count({
+      clinicId: options.clinicId,
+      query: options.query,
+      tier: options.tier,
+      kind: options.kind
+    }),
+    setKindCountHeaders(res, directory, options.clinicId)
   ]);
 
   res.setHeader("X-Total-Count", String(total));
@@ -115,10 +162,10 @@ export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Ro
     "/members",
     requireStaff,
     asyncHandler(async (req, res) => {
-      const { clinicId, q, tier, limit, offset } = parse(listQuery, req.query);
+      const { clinicId, q, tier, kind, limit, offset } = parse(listQuery, req.query);
 
       await clinicIdInScope(req, clinicId);
-      await sendMemberPage(res, deps.directory, { clinicId, query: q, tier, limit, offset });
+      await sendMemberPage(res, deps.directory, { clinicId, query: q, tier, kind, limit, offset });
     })
   );
 
@@ -168,15 +215,15 @@ export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Ro
       // clinic with no members, and conflating them hides a misconfigured dashboard.
       if (!clinicId) throw new ClinicNotFoundError(req.params.slug);
 
-      const { q, tier, limit, offset } = parse(listQuery.omit({ clinicId: true }), req.query);
+      const { q, tier, kind, limit, offset } = parse(listQuery.omit({ clinicId: true }), req.query);
 
-      await sendMemberPage(res, deps.directory, { clinicId, query: q, tier, limit, offset });
+      await sendMemberPage(res, deps.directory, { clinicId, query: q, tier, kind, limit, offset });
     })
   );
 
   /**
    * The tiers the clinic's members are shown under, with a count each, for the members
-   * screen's filter. Registered before /:memberId so "tiers" is not read as a member id.
+   * screen's filter. Real members unless ?kind=test (or all) says otherwise. Registered before /:memberId so "tiers" is not read as a member id.
    */
   router.get(
     "/clinics/:slug/members/tiers",
@@ -186,7 +233,15 @@ export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Ro
 
       if (!clinicId) throw new ClinicNotFoundError(req.params.slug);
 
-      res.json(await deps.directory.tiers(clinicId));
+      const { kind } = parse(tiersQuery, req.query);
+      const [tiers] = await Promise.all([
+        deps.directory.tiers(clinicId, kind),
+        setKindCountHeaders(res, deps.directory, clinicId)
+      ]);
+
+      // The members under these tiers, as the list's total would count them.
+      res.setHeader("X-Total-Count", String(tiers.reduce((sum, row) => sum + row.count, 0)));
+      res.json(tiers);
     })
   );
 
@@ -210,6 +265,8 @@ export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Ro
       const clinicId = await deps.clinicIdForSlug(req.params.slug);
 
       if (!clinicId) throw new ClinicNotFoundError(req.params.slug);
+
+      refuseTestFlag(req.body);
 
       const patch = parse(memberUpdateSchema, req.body);
 

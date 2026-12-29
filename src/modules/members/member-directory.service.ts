@@ -6,12 +6,17 @@ import {
   type PrismaClient
 } from "@prisma/client";
 
-import { MemberNotFoundError, MemberPhoneTakenError } from "../../common/errors/membership.errors";
+import {
+  MemberKindMismatchError,
+  MemberNotFoundError,
+  MemberPhoneTakenError
+} from "../../common/errors/membership.errors";
 import type { MemberUpdateInput } from "./membership.schema";
 import { toPoints } from "../onboarding/runtime/points-unit";
 import { listTreatments } from "../treatments/treatment-catalogue.service";
 import type { CardRef } from "../../wallet/engine/wallet-pass-provider.interface";
 import { tierLabelFor } from "./member-tier";
+import { memberKindWhere, referralOfKind, type MemberKind } from "./test-member";
 import { isDoublePointsPerk } from "../onboarding/runtime/rules";
 import { VOID_REASON } from "../onboarding/runtime/visit-reason";
 import { activeProgramView } from "../onboarding/runtime/program-tier.port";
@@ -45,6 +50,8 @@ export interface MemberSummary {
   /** Fallback for older sign-ups that only captured a year. */
   birthYear: number | null;
   sex: string | null;
+  /** True for a test member: shown to the clinic with a tag, never counted in any figure. */
+  isTest: boolean;
   templateId: string;
   templateName: string;
   points: number;
@@ -103,6 +110,8 @@ export interface ListMembersOptions {
    * also finds the members who hold no tier yet and are shown under it.
    */
   tier?: string;
+  /** Real members, test members, or both. Both when absent. */
+  kind?: MemberKind;
   limit: number;
   offset: number;
 }
@@ -198,15 +207,34 @@ export class MemberDirectoryService {
   }
 
   /**
+   * How many real and how many test members the clinic has, whatever the search, tier or kind
+   * a screen is showing, so it can label its real/test switch. Erased members are neither.
+   */
+  async kindCounts(clinicId: string): Promise<{ real: number; test: number }> {
+    const [real, test] = await Promise.all([
+      this.prisma.member.count({ where: { clinicId, erasedAt: null, ...memberKindWhere("real") } }),
+      this.prisma.member.count({ where: { clinicId, erasedAt: null, ...memberKindWhere("test") } })
+    ]);
+
+    return { real, test };
+  }
+
+  /**
    * Every tier label the clinic's members are shown under, with how many hold each, for the
    * members screen's filter. Read from the members themselves rather than the template, so a
    * tier a member still holds after the ladder was renamed stays findable.
+   *
+   * Real members only unless a kind says otherwise: the tiers are a figure about the clinic's
+   * members, and a test member is not one.
    */
-  async tiers(clinicId: string): Promise<Array<{ tier: string; count: number }>> {
+  async tiers(
+    clinicId: string,
+    kind: MemberKind = "real"
+  ): Promise<Array<{ tier: string; count: number }>> {
     const [groups, fallback] = await Promise.all([
       this.prisma.member.groupBy({
         by: ["tier"],
-        where: { clinicId, erasedAt: null },
+        where: { clinicId, erasedAt: null, ...memberKindWhere(kind) },
         _count: { _all: true }
       }),
       this.fallbackTier(clinicId)
@@ -247,7 +275,7 @@ export class MemberDirectoryService {
 
   /** The filter list() and count() share, so the total always matches the rows paged through. */
   private async listWhere(
-    options: Pick<ListMembersOptions, "clinicId" | "query" | "tier">
+    options: Pick<ListMembersOptions, "clinicId" | "query" | "tier" | "kind">
   ): Promise<Prisma.MemberWhereInput> {
     const search = this.searchWhere(options);
 
@@ -265,7 +293,7 @@ export class MemberDirectoryService {
   }
 
   private searchWhere(
-    options: Pick<ListMembersOptions, "clinicId" | "query">
+    options: Pick<ListMembersOptions, "clinicId" | "query" | "kind">
   ): Prisma.MemberWhereInput {
     const q = options.query?.trim();
 
@@ -274,6 +302,7 @@ export class MemberDirectoryService {
       // An erased member is not a member. The row survives only to keep the ledger's
       // foreign keys intact.
       erasedAt: null,
+      ...memberKindWhere(options.kind ?? "all"),
       ...(q
         ? {
             OR: [
@@ -309,22 +338,28 @@ export class MemberDirectoryService {
     ]);
 
     const [summary] = this.withAppleUpdates(summaries, appleUpdates);
-    const referral = await this.referralSummary(member.id, member.clinicId);
+    const referral = await this.referralSummary(member.id, member.clinicId, member.isTest);
 
     return referral ? { ...summary, referral } : summary;
   }
 
   private async referralSummary(
     memberId: string,
-    clinicId: string
+    clinicId: string,
+    isTest: boolean
   ): Promise<ReferralSummary | null> {
     const active = await activeProgramView(this.prisma, clinicId);
 
     if (!active) return null;
 
+    // A member's own figures cover the referrals of their own kind: a real member sees none of a
+    // test member's, and a test member sees their test-to-test ones.
+    const ofKind = referralOfKind(isTest);
     const [referred, counted] = await Promise.all([
-      this.prisma.referral.count({ where: { referrerId: memberId } }),
-      this.prisma.referral.count({ where: { referrerId: memberId, countedAt: { not: null } } })
+      this.prisma.referral.count({ where: { referrerId: memberId, ...ofKind } }),
+      this.prisma.referral.count({
+        where: { referrerId: memberId, countedAt: { not: null }, ...ofKind }
+      })
     ]);
     const steps = active.view.referral.map((step) => ({
       n: step.n,
@@ -358,7 +393,7 @@ export class MemberDirectoryService {
   }): Promise<MemberSummary> {
     const member = await this.prisma.member.findFirst({
       where: { id: options.memberId, clinicId: options.clinicId, erasedAt: null },
-      select: { id: true }
+      select: { id: true, isTest: true }
     });
 
     if (!member) throw new MemberNotFoundError(options.memberId);
@@ -377,6 +412,22 @@ export class MemberDirectoryService {
       });
 
       if (clash) throw new MemberPhoneTakenError();
+    }
+
+    // An email held by a live member of the other kind would make that person's next sign-up a
+    // TEST_MEMBER_CONTACT refusal, or a staff add of either kind a mismatch.
+    if (patch.email) {
+      const otherKind = await this.prisma.member.findFirst({
+        where: {
+          clinicId: options.clinicId,
+          email: patch.email,
+          isTest: !member.isTest,
+          erasedAt: null
+        },
+        select: { id: true }
+      });
+
+      if (otherKind) throw new MemberKindMismatchError(member.isTest);
     }
 
     await this.prisma.member.update({
@@ -489,6 +540,7 @@ export class MemberDirectoryService {
       birthDate: true,
       birthYear: true,
       sex: true,
+      isTest: true,
       clinicId: true,
       pointsBalance: true,
       tier: true,
@@ -574,6 +626,7 @@ export class MemberDirectoryService {
       birthDate: Date | null;
       birthYear: number | null;
       sex: string | null;
+      isTest: boolean;
       clinicId: string;
       pointsBalance: number;
       tier: string | null;
@@ -626,6 +679,7 @@ export class MemberDirectoryService {
       birthDate: member.birthDate?.toISOString().slice(0, 10) ?? null,
       birthYear: member.birthYear,
       sex: member.sex,
+      isTest: member.isTest,
       // A clinic with no template yet is a real state — it is provisioned before its card
       // is designed — so this reports empty rather than refusing to list the member.
       templateId: member.clinic.template?.id ?? "",

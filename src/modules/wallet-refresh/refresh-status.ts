@@ -1,5 +1,6 @@
 import { Prisma, WalletSyncStatus } from "@prisma/client";
 
+import { REAL_MEMBER } from "../members/test-member";
 import { prisma } from "../../infrastructure/database/prisma-client";
 
 /**
@@ -23,6 +24,21 @@ export interface RefreshStatus {
 }
 
 /**
+ * Members who hold a wallet pass now: the cards a refresh can reach, and the figure every card
+ * count of the clinic is built on. A test member holds a card too, but is never counted here;
+ * the refresh itself still queues theirs (see `refreshClinicCards`).
+ */
+export const cardHolders = (clinicId: string): Prisma.MemberWhereInput => ({
+  clinicId,
+  erasedAt: null,
+  ...REAL_MEMBER,
+  walletObjects: { some: {} }
+});
+
+/** The same real, unerased members of a clinic, whatever their wallets. */
+const realMembers = (clinicId: string) => ({ clinicId, erasedAt: null, ...REAL_MEMBER });
+
+/**
  * `db` is the Prisma client, or a transaction of it when the caller wants the reads kept in
  * one snapshot (tests use it to roll back).
  */
@@ -30,9 +46,9 @@ export const getRefreshStatus = async (
   clinicId: string,
   db: Pick<Prisma.TransactionClient, "member" | "templateChange"> = prisma
 ): Promise<RefreshStatus> => {
-  const holders = { clinicId, erasedAt: null };
+  const holders = realMembers(clinicId);
   const [eligible, change] = await Promise.all([
-    db.member.count({ where: { ...holders, walletObjects: { some: {} } } }),
+    db.member.count({ where: cardHolders(clinicId) }),
     db.templateChange.findFirst({
       where: { clinicId },
       orderBy: { createdAt: "desc" },

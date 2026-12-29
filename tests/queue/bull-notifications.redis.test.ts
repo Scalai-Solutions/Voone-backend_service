@@ -114,10 +114,11 @@ const buildWorld = (addObjectMessage: () => Promise<{ messageId: string }>) => {
         state.errorCode = data.errorCode;
         return { count: 1 };
       },
-      findMany: async () => [{ status: state.deliveryStatus }]
+      findMany: async () => [{ status: state.deliveryStatus, member: { isTest: false } }]
     },
     notification: {
       findUnique: async () => notification(),
+      findFirst: async () => ({ clinicId: "clinic-1" }),
       update: async ({ data }: { data: { status?: NotificationStatus } }) => {
         if (data.status) state.notificationStatus = data.status;
       },

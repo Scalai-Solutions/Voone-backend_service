@@ -117,6 +117,7 @@ export class NotificationDispatcher {
       event: trigger.event,
       idempotencyKey: trigger.idempotencyKey(clinicId, today),
       recipients,
+      scheduled: true,
       meta: { date: today.dateKey, timeZone: this.schedule.timeZone }
     });
 

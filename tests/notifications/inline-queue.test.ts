@@ -241,7 +241,7 @@ describe("InlineNotificationQueue exhausted jobs", () => {
           state.errorCode = data.errorCode;
           return { count: 1 };
         },
-        findMany: async () => [{ status: state.deliveryStatus }]
+        findMany: async () => [{ status: state.deliveryStatus, member: { isTest: false } }]
       },
       notification: {
         updateMany: async ({ data }: { data: { status: NotificationStatus } }) => {

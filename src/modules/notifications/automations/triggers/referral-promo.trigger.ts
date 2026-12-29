@@ -3,6 +3,7 @@ import { AutomationEvent, type PrismaClient } from "@prisma/client";
 import type { ZonedDate } from "../../../../common/utils/zoned-time";
 import type { AutomationRecipient } from "../dispatch.service";
 import { timingValue } from "../catalog";
+import { referralOfKind } from "../../../members/test-member";
 import { loadActiveProgram, nextReferralReward } from "../member-rewards";
 import { DAY_MS, type ScheduledTrigger, type TriggerContext } from "./types";
 
@@ -44,18 +45,23 @@ export class ReferralPromoTrigger implements ScheduledTrigger {
           { pointsLedger: { some: { createdAt: { gte: since } } } }
         ]
       },
-      select: { id: true }
+      select: { id: true, isTest: true }
     });
 
-    const counted = await this.prisma.referral.groupBy({
-      by: ["referrerId"],
-      where: {
-        clinicId,
-        countedAt: { not: null },
-        referrerId: { in: members.map(({ id }) => id) }
-      },
-      _count: { _all: true }
-    });
+    // Each member's count covers the referrals of their own kind, so a real member's next reward
+    // never reflects a test referral and a test member's tracks their test-to-test ones.
+    const countedOfKind = async (isTest: boolean) =>
+      this.prisma.referral.groupBy({
+        by: ["referrerId"],
+        where: {
+          clinicId,
+          countedAt: { not: null },
+          referrerId: { in: members.filter((m) => m.isTest === isTest).map(({ id }) => id) },
+          ...referralOfKind(isTest)
+        },
+        _count: { _all: true }
+      });
+    const counted = [...(await countedOfKind(false)), ...(await countedOfKind(true))];
     const countedBy = new Map(counted.map((row) => [row.referrerId, row._count._all]));
 
     // Each member hears about the reward their own next referral earns, not a clinic-wide one.

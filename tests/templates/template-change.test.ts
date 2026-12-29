@@ -172,7 +172,7 @@ describe("updateClinicTemplate change record", () => {
     );
 
     expect(prisma.member.count).toHaveBeenCalledWith({
-      where: { clinicId: "c1", erasedAt: null, walletObjects: { some: {} } }
+      where: { clinicId: "c1", erasedAt: null, isTest: false, walletObjects: { some: {} } }
     });
     expect(tx.templateChange.create).toHaveBeenCalledTimes(1);
     expect(tx.templateChange.create).toHaveBeenCalledWith({

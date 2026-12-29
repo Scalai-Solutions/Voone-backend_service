@@ -38,8 +38,9 @@ const buildApp = () => {
 
       return 37;
     },
-    tiers: async (clinicId: string) => {
-      calls.push({ tiers: clinicId });
+    kindCounts: async () => ({ real: 30, test: 7 }),
+    tiers: async (clinicId: string, kind?: string) => {
+      calls.push({ tiers: clinicId, kind });
 
       return [
         { tier: "Bronce", count: 30 },
@@ -101,7 +102,9 @@ const request = async (app: Express, path: string, init?: RequestInit) => {
     return {
       status: response.status,
       body: text ? JSON.parse(text) : null,
-      total: response.headers.get("X-Total-Count")
+      total: response.headers.get("X-Total-Count"),
+      real: response.headers.get("X-Real-Count"),
+      test: response.headers.get("X-Test-Count")
     };
   } finally {
     server.close();
@@ -238,7 +241,9 @@ describe("GET /clinics/:slug/members", () => {
     expect(res.body).toEqual([summary]);
     expect(res.total).toBe("37");
     // The count uses the same clinic and search as the page, never the page window.
-    expect(counts).toEqual([{ clinicId: CLINIC, query: "nav" }]);
+    expect(counts).toEqual([{ clinicId: CLINIC, query: "nav", kind: "all" }]);
+    expect(res.real).toBe("30");
+    expect(res.test).toBe("7");
   });
 
   it("filters the page and the total by the same tier", async () => {
@@ -247,7 +252,7 @@ describe("GET /clinics/:slug/members", () => {
     await get(app, "/api/v1/clinics/aurea/members?tier=Oro&limit=10&offset=0");
 
     expect(calls[0]).toMatchObject({ clinicId: CLINIC, tier: "Oro", limit: 10, offset: 0 });
-    expect(counts).toEqual([{ clinicId: CLINIC, tier: "Oro" }]);
+    expect(counts).toEqual([{ clinicId: CLINIC, tier: "Oro", kind: "all" }]);
   });
 });
 
@@ -262,7 +267,8 @@ describe("GET /clinics/:slug/members/tiers", () => {
       { tier: "Bronce", count: 30 },
       { tier: "Oro", count: 7 }
     ]);
-    expect(calls).toEqual([{ tiers: CLINIC }]);
+    // Real members only, unless the screen asks for the test ones.
+    expect(calls).toEqual([{ tiers: CLINIC, kind: "real" }]);
   });
 
   it("404s an unknown slug", async () => {

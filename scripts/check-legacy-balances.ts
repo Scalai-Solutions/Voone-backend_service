@@ -10,12 +10,13 @@
  *
  *   npm run programme:check-legacy
  *
- * COUNTS AND AGGREGATES ONLY. It prints a clinic's slug and numbers; never a member's name,
- * phone, email, code or id.
+ * COUNTS AND AGGREGATES ONLY, of real members: a test member never moves them. It prints a
+ * clinic's slug and numbers; never a member's name, phone, email, code or id.
  */
 
 import { OnboardingProgramStatus, PrismaClient } from "@prisma/client";
 
+import { REAL_MEMBER } from "../src/modules/members/test-member";
 import { tierKeyOf } from "../src/modules/onboarding/runtime/rules";
 
 const prisma = new PrismaClient();
@@ -43,7 +44,7 @@ const main = async (): Promise<void> => {
         where: { clinicId: clinic.id, status: OnboardingProgramStatus.ACTIVO }
       }),
       prisma.member.findMany({
-        where: { clinicId: clinic.id, erasedAt: null },
+        where: { clinicId: clinic.id, erasedAt: null, ...REAL_MEMBER },
         select: { id: true, tier: true, pointsBalance: true }
       }),
       prisma.clinicTreatment.findMany({
@@ -67,7 +68,7 @@ const main = async (): Promise<void> => {
             where: {
               clinicId: clinic.id,
               createdAt: { lt: first.publishedAt },
-              member: { erasedAt: null }
+              member: { erasedAt: null, ...REAL_MEMBER }
             }
           })
           .then((rows) => rows.length)

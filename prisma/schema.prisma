@@ -277,6 +277,12 @@ model Member {
   savingsCents Int      @default(0)
   createdAt    DateTime @default(now())
 
+  /// A test member: lives in the real clinic and behaves like any member (points, messages,
+  /// prizes), but no clinic or platform figure counts them and nothing they do changes real
+  /// data. Every aggregate over members or their activity filters this out; see
+  /// src/modules/members/test-member.ts for the shared filters.
+  isTest Boolean @default(false)
+
   /// The submission verbatim. Without it, changing the normalization rules is data loss
   /// rather than a backfill.
   phoneRaw          String?
@@ -353,6 +359,7 @@ model Member {
   @@unique([clinicId, phone])
   @@unique([clinicId, code])
   @@index([clinicId])
+  @@index([clinicId, isTest])
 }
 
 model WalletClass {

@@ -8,6 +8,7 @@ import {
 } from "@prisma/client";
 
 import { AppError } from "../../common/errors/app-error";
+import { REAL_VISIT_MEMBER } from "../members/test-member";
 import { refreshClinicCards } from "../wallet-refresh/clinic-card-refresh";
 import {
   NO_VISIBLE_LINE,
@@ -1025,14 +1026,20 @@ export class OnboardingService {
         clinicId,
         kind: VisitKind.PAYMENT,
         voidedAt: null,
-        occurredAt: { gte: live.publishedAt }
+        occurredAt: { gte: live.publishedAt },
+        ...REAL_VISIT_MEMBER
       },
       _avg: { amountCents: true },
       _count: { _all: true }
     });
     const members = await this.prisma.paidVisit.groupBy({
       by: ["memberId"],
-      where: { clinicId, voidedAt: null, occurredAt: { gte: live.publishedAt } }
+      where: {
+        clinicId,
+        voidedAt: null,
+        occurredAt: { gte: live.publishedAt },
+        ...REAL_VISIT_MEMBER
+      }
     });
 
     const used = { ticket: output.est.ticket, visitsPerYear: output.est.visits };

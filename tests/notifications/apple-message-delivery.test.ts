@@ -79,8 +79,8 @@ const buildWorld = (world: World = {}) => {
         state.errorCode = data.errorCode;
       },
       findMany: async () => [
-        { status: state.deliveryStatus },
-        ...(world.otherDeliveries ?? []).map((status) => ({ status }))
+        { status: state.deliveryStatus, member: { isTest: false } },
+        ...(world.otherDeliveries ?? []).map((status) => ({ status, member: { isTest: false } }))
       ]
     },
     memberWalletMessage: {
@@ -95,6 +95,9 @@ const buildWorld = (world: World = {}) => {
       }
     },
     notification: {
+      // The monthly count reads the notification back; every member here is a real one.
+      findFirst: async ({ where }: { where: { type: { in: NotificationType[] } } }) =>
+        where.type.in.includes(delivery.notification.type) ? { clinicId: "clinic-1" } : null,
       findUnique: async () => ({
         createdAt: world.storedNotificationCreatedAt ?? new Date("2026-10-01T00:00:00Z")
       }),
@@ -777,11 +780,14 @@ describe("two deliveries of one notification finishing together", () => {
           for (let i = 0; i < 50 && Object.values(statuses).includes("QUEUED"); i += 1) {
             await tick();
           }
-          return Object.values(statuses).map((status) => ({ status }));
+          return Object.values(statuses).map((status) => ({ status, member: { isTest: false } }));
         }
       },
       memberWalletMessage: { findUnique: async () => null, upsert: async () => undefined },
       notification: {
+        // The monthly count reads the notification back; every member here is a real one.
+        findFirst: async ({ where }: { where: { type: { in: NotificationType[] } } }) =>
+          where.type.in.includes(snapshot.type) ? { clinicId: "clinic-1" } : null,
         update: async ({ data }: { data: { status: NotificationStatus } }) => {
           notificationStatus = data.status;
         },

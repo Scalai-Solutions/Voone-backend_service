@@ -10,6 +10,7 @@ import {
   type PrismaClient
 } from "@prisma/client";
 
+import { referralOfKind } from "../../members/test-member";
 import { POST_CHANGE_SYNC_DELAY_MS } from "../../../wallet/engine/wallet-sync.queue";
 import {
   doubleOfVisit,
@@ -1089,10 +1090,18 @@ export class VisitService {
     view: ProgramView
   ): Promise<void> {
     const referral = await this.prisma.referral.findUnique({
-      where: { referredId: visit.memberId }
+      where: { referredId: visit.memberId },
+      include: {
+        referrer: { select: { isTest: true } },
+        referred: { select: { isTest: true } }
+      }
     });
 
     if (!referral) return;
+
+    // A test member and a real one never reward each other. register() refuses such a pair, so
+    // this only guards a row written some other way: skipped whole, nothing counted or paid.
+    if (referral.referrer.isTest !== referral.referred.isTest) return;
 
     const first = await this.prisma.paidVisit.findFirst({
       where: {
@@ -1117,11 +1126,13 @@ export class VisitService {
 
     if (!counted.countedAt) return;
 
-    // This referral's position among the referrer's counted ones, in the order they counted.
+    // This referral's position among the referrer's counted ones of the same kind, in the order
+    // they counted: a test referrer ranks among test referrals, a real one among real ones.
     const rank = await this.prisma.referral.count({
       where: {
         referrerId: counted.referrerId,
         countedAt: { not: null },
+        ...referralOfKind(referral.referrer.isTest),
         OR: [
           { countedAt: { lt: counted.countedAt } },
           { countedAt: counted.countedAt, id: { lte: counted.id } }

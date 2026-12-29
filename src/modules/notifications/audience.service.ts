@@ -9,7 +9,7 @@ export interface ClinicAudience {
   id: string;
   name: string;
   criteria: NotificationSegmentInput;
-  /** How many members the criteria match today — what the Audiencias table shows. */
+  /** How many real members the criteria match today — what the Audiencias table shows. */
   memberCount: number;
   updatedAt: string;
 }
@@ -18,14 +18,15 @@ export interface ClinicAudience {
  * A centre's saved audiences (the Audiencias tab): named segment criteria, stored on the
  * clinic so they survive a browser and the whole team sees the same list.
  *
- * The count goes through the SAME resolveSegment a send uses, so what the table claims is
- * what a message would reach. Audiences are counted one at a time rather than in a fan-out —
- * the same discipline the pooler's session limit taught the rest of the app.
+ * The count matches members exactly as a send does (countSegment), so what the table claims is
+ * the clients a message would reach; test members receive it too but are never counted.
+ * Audiences are counted one at a time rather than in a fan-out — the same discipline the
+ * pooler's session limit taught the rest of the app.
  */
 export class AudienceService {
   constructor(
     private readonly prisma: PrismaClient,
-    private readonly notifications: Pick<NotificationService, "resolveSegment">
+    private readonly notifications: Pick<NotificationService, "countSegment">
   ) {}
 
   async list(actor: NotificationActor, clinicId: string): Promise<ClinicAudience[]> {
@@ -86,13 +87,13 @@ export class AudienceService {
     row: { id: string; name: string; criteria: Prisma.JsonValue; updatedAt: Date }
   ): Promise<ClinicAudience> {
     const criteria = row.criteria as NotificationSegmentInput;
-    const members = await this.notifications.resolveSegment(clinicId, criteria);
+    const memberCount = await this.notifications.countSegment(clinicId, criteria);
 
     return {
       id: row.id,
       name: row.name,
       criteria,
-      memberCount: members.length,
+      memberCount,
       updatedAt: row.updatedAt.toISOString()
     };
   }
