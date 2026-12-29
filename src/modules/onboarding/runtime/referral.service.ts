@@ -17,7 +17,8 @@ export type ReferralOutcome =
   | { registered: true; referrerId: string }
   | {
       registered: false;
-      reason: "no_referrer" | "self" | "already_referred" | "too_late" | "no_program";
+      reason:
+        "no_referrer" | "self" | "already_referred" | "too_late" | "no_program" | "KIND_MISMATCH";
     };
 
 export class ReferralService {
@@ -51,17 +52,22 @@ export class ReferralService {
 
     const referrer = await this.prisma.member.findFirst({
       where: { clinicId: input.clinicId, code, erasedAt: null },
-      select: { id: true, phone: true, email: true }
+      select: { id: true, phone: true, email: true, isTest: true }
     });
 
     if (!referrer) return { registered: false, reason: "no_referrer" };
 
     const referred = await this.prisma.member.findFirst({
       where: { id: input.referredMemberId, clinicId: input.clinicId, erasedAt: null },
-      select: { id: true, phone: true, email: true }
+      select: { id: true, phone: true, email: true, isTest: true }
     });
 
     if (!referred) return { registered: false, reason: "no_referrer" };
+
+    // A test member and a real one never reward each other, in either direction: no row, no
+    // welcome credit. The caller treats it like any other unrecorded code, so nothing in the
+    // sign-up response reveals that the code belongs to a test member.
+    if (referrer.isTest !== referred.isTest) return { registered: false, reason: "KIND_MISMATCH" };
 
     // Same record, same phone or same email: the guide asks to guard against both
     // self-referral and duplicate people.

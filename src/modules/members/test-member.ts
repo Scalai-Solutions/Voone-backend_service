@@ -42,3 +42,13 @@ export const REFERRAL_BOTH_REAL: Prisma.ReferralWhereInput = {
   referrer: { isTest: false },
   referred: { isTest: false }
 };
+
+/**
+ * A referral between two members of the same kind: both test or both real. Test members refer
+ * each other and are rewarded as any member is, but never reward or count for a real member, so
+ * a figure for a member of one kind counts only the pairs of that kind.
+ */
+export const referralOfKind = (isTest: boolean): Prisma.ReferralWhereInput => ({
+  referrer: { isTest },
+  referred: { isTest }
+});

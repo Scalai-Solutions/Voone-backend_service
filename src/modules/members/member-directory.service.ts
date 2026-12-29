@@ -12,6 +12,7 @@ import { toPoints } from "../onboarding/runtime/points-unit";
 import { listTreatments } from "../treatments/treatment-catalogue.service";
 import type { CardRef } from "../../wallet/engine/wallet-pass-provider.interface";
 import { tierLabelFor } from "./member-tier";
+import { referralOfKind } from "./test-member";
 import { isDoublePointsPerk } from "../onboarding/runtime/rules";
 import { VOID_REASON } from "../onboarding/runtime/visit-reason";
 import { activeProgramView } from "../onboarding/runtime/program-tier.port";
@@ -311,22 +312,28 @@ export class MemberDirectoryService {
     ]);
 
     const [summary] = this.withAppleUpdates(summaries, appleUpdates);
-    const referral = await this.referralSummary(member.id, member.clinicId);
+    const referral = await this.referralSummary(member.id, member.clinicId, member.isTest);
 
     return referral ? { ...summary, referral } : summary;
   }
 
   private async referralSummary(
     memberId: string,
-    clinicId: string
+    clinicId: string,
+    isTest: boolean
   ): Promise<ReferralSummary | null> {
     const active = await activeProgramView(this.prisma, clinicId);
 
     if (!active) return null;
 
+    // A member's own figures cover the referrals of their own kind: a real member sees none of a
+    // test member's, and a test member sees their test-to-test ones.
+    const ofKind = referralOfKind(isTest);
     const [referred, counted] = await Promise.all([
-      this.prisma.referral.count({ where: { referrerId: memberId } }),
-      this.prisma.referral.count({ where: { referrerId: memberId, countedAt: { not: null } } })
+      this.prisma.referral.count({ where: { referrerId: memberId, ...ofKind } }),
+      this.prisma.referral.count({
+        where: { referrerId: memberId, countedAt: { not: null }, ...ofKind }
+      })
     ]);
     const steps = active.view.referral.map((step) => ({
       n: step.n,
