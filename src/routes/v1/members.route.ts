@@ -151,7 +151,13 @@ const toStaffMemberSummary = async (member: Awaited<ReturnType<typeof findMember
     [member]
   );
 
-  return { ...toMemberSummary(member), appleUpdatesRegistered: registered.get(member.id) ?? null };
+  return {
+    ...toMemberSummary(member),
+    // Staff only: the public pass payload built by toMemberSummary must not say a card holder
+    // is a test member.
+    isTest: member.isTest,
+    appleUpdatesRegistered: registered.get(member.id) ?? null
+  };
 };
 
 const staffMemberSchema = z

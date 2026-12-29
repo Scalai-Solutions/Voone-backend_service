@@ -318,6 +318,7 @@ const toAdminMemberSummary = (
   id: member.id,
   name: member.name,
   identity: member.phone ?? member.email ?? member.id,
+  isTest: member.isTest,
   templateId: member.clinic.template?.id ?? "",
   templateName: member.clinic.template?.programName ?? member.clinic.name,
   // Points as the member and the dashboard see them: a programme centre keeps euros.

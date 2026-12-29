@@ -45,6 +45,8 @@ export interface MemberSummary {
   /** Fallback for older sign-ups that only captured a year. */
   birthYear: number | null;
   sex: string | null;
+  /** True for a test member: shown to the clinic with a tag, never counted in any figure. */
+  isTest: boolean;
   templateId: string;
   templateName: string;
   points: number;
@@ -489,6 +491,7 @@ export class MemberDirectoryService {
       birthDate: true,
       birthYear: true,
       sex: true,
+      isTest: true,
       clinicId: true,
       pointsBalance: true,
       tier: true,
@@ -574,6 +577,7 @@ export class MemberDirectoryService {
       birthDate: Date | null;
       birthYear: number | null;
       sex: string | null;
+      isTest: boolean;
       clinicId: string;
       pointsBalance: number;
       tier: string | null;
@@ -626,6 +630,7 @@ export class MemberDirectoryService {
       birthDate: member.birthDate?.toISOString().slice(0, 10) ?? null,
       birthYear: member.birthYear,
       sex: member.sex,
+      isTest: member.isTest,
       // A clinic with no template yet is a real state — it is provisioned before its card
       // is designed — so this reports empty rather than refusing to list the member.
       templateId: member.clinic.template?.id ?? "",

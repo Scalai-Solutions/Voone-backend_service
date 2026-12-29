@@ -139,6 +139,17 @@ describe("appleUpdatesRegistered across the member payloads", () => {
     expect((await adminEntry()).appleUpdatesRegistered).toBeNull();
   });
 
+  it("says whether a member is a test member on the staff and admin payloads, never on the public pass page", async () => {
+    const lookup = await request(`/clinics/${clinic.slug}/members/lookup?code=${code}`, true);
+
+    expect(lookup.body).toHaveProperty("isTest", false);
+    expect((await adminEntry()).isTest).toBe(false);
+
+    const page = await request(`/wallet/passes/${code}`, false);
+
+    expect(page.body.member).not.toHaveProperty("isTest");
+  });
+
   it("keeps the public pass page free of it, and issuing does not make the card look broken", async () => {
     const page = await request(`/wallet/passes/${code}`, false);
 
