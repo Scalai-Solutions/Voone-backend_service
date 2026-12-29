@@ -1,4 +1,5 @@
 import {
+  BillingStatus,
   MemberRewardKind,
   NotificationStatus,
   NotificationType,
@@ -51,6 +52,10 @@ export interface ClinicMetricsRow {
   communicationsSent: number;
   /** 5-star ratings that pressed the page's Google review button. */
   fiveStarGoogleClicks: number;
+  /** When the clinic's newest payment was made (ISO), or null when it has never paid. */
+  lastPaymentAt: string | null;
+  /** Everything the clinic has paid Voone, net of IVA, in cents. */
+  collectedTotalCents: number;
 }
 
 /**
@@ -85,12 +90,28 @@ export interface PlatformMetrics {
     fiveStarGoogleClicks: number;
     comments: number;
   };
+  /**
+   * What clinics have paid Voone, from the stored Stripe payments and net of IVA
+   * (amountPaidCents - taxCents). "This month" counts payments by when they were made.
+   */
+  revenue: {
+    collectedThisMonthCents: number;
+    collectedTotalCents: number;
+    /** Real clinics with at least one payment. */
+    payingClinics: number;
+    /** Real clinics whose subscription is past due. */
+    pastDueClinics: number;
+  };
   clinicsBreakdown: ClinicMetricsRow[];
 }
 
 const NO_TIER = "Sin nivel";
 const REAL_CLINIC = { isSandbox: false } as const;
 const DELIVERED = Prisma.sql`('SENT', 'DOWNGRADED')`;
+
+/** Net of IVA: what was paid minus the tax part of it. */
+const netCents = (sum?: { amountPaidCents?: number | null; taxCents?: number | null } | null) =>
+  (sum?.amountPaidCents ?? 0) - (sum?.taxCents ?? 0);
 
 const asNumber = (value: bigint | number | null | undefined): number => Number(value ?? 0);
 
@@ -139,7 +160,11 @@ export class PlatformMetricsService {
       membersByClinic,
       spentByClinic,
       referralsByClinic,
-      googleByClinic
+      googleByClinic,
+      paymentsAll,
+      paymentsMonth,
+      paymentsByClinic,
+      pastDueClinics
     ] = await inRounds([
       () =>
         this.prisma.clinic.findMany({
@@ -251,6 +276,28 @@ export class PlatformMetricsService {
           },
           orderBy: { clinicId: "asc" },
           _count: { _all: true }
+        }),
+      () =>
+        this.prisma.clinicPayment.aggregate({
+          where: { clinic: REAL_CLINIC },
+          _sum: { amountPaidCents: true, taxCents: true }
+        }),
+      () =>
+        this.prisma.clinicPayment.aggregate({
+          where: { clinic: REAL_CLINIC, paidAt: inMonth },
+          _sum: { amountPaidCents: true, taxCents: true }
+        }),
+      () =>
+        this.prisma.clinicPayment.groupBy({
+          by: ["clinicId"],
+          where: { clinic: REAL_CLINIC },
+          orderBy: { clinicId: "asc" },
+          _sum: { amountPaidCents: true, taxCents: true },
+          _max: { paidAt: true }
+        }),
+      () =>
+        this.prisma.clinicBilling.count({
+          where: { clinic: REAL_CLINIC, status: BillingStatus.PAST_DUE }
         })
     ]);
 
@@ -287,6 +334,13 @@ export class PlatformMetricsService {
     const referralsOf = countOf(referralsByClinic);
     const googleOf = countOf(googleByClinic);
     const spentOf = new Map(spentByClinic.map((row) => [row.clinicId, row._sum?.paidCents ?? 0]));
+
+    const paidOf = new Map(
+      paymentsByClinic.map((row) => [
+        row.clinicId,
+        { total: netCents(row._sum), lastAt: row._max?.paidAt ?? null }
+      ])
+    );
 
     return {
       generatedAt: at.toISOString(),
@@ -332,6 +386,12 @@ export class PlatformMetricsService {
         fiveStarGoogleClicks: fiveStarGoogle,
         comments
       },
+      revenue: {
+        collectedThisMonthCents: netCents(paymentsMonth._sum),
+        collectedTotalCents: netCents(paymentsAll._sum),
+        payingClinics: paymentsByClinic.length,
+        pastDueClinics
+      },
       clinicsBreakdown: clinics
         .map((clinic) => ({
           id: clinic.id,
@@ -341,7 +401,9 @@ export class PlatformMetricsService {
           spentCents: spentOf.get(clinic.id) ?? 0,
           referrals: referralsOf.get(clinic.id) ?? 0,
           communicationsSent: sentByClinic.get(clinic.id) ?? 0,
-          fiveStarGoogleClicks: googleOf.get(clinic.id) ?? 0
+          fiveStarGoogleClicks: googleOf.get(clinic.id) ?? 0,
+          lastPaymentAt: paidOf.get(clinic.id)?.lastAt?.toISOString() ?? null,
+          collectedTotalCents: paidOf.get(clinic.id)?.total ?? 0
         }))
         .sort((a, b) => b.members - a.members || a.name.localeCompare(b.name))
     };

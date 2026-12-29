@@ -1572,7 +1572,8 @@ describe("S1: nothing of it counts", () => {
     );
     expect(changed(before.platformMetrics, after.platformMetrics)).toEqual(
       Object.keys(before.platformMetrics)
-        .filter((key) => !["clinics", "generatedAt"].includes(key))
+        // Revenue is what clinics paid Voone: nothing a member does moves it.
+        .filter((key) => !["clinics", "generatedAt", "revenue"].includes(key))
         .sort()
     );
   });
