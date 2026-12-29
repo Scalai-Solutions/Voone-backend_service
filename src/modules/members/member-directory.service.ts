@@ -12,7 +12,7 @@ import { toPoints } from "../onboarding/runtime/points-unit";
 import { listTreatments } from "../treatments/treatment-catalogue.service";
 import type { CardRef } from "../../wallet/engine/wallet-pass-provider.interface";
 import { tierLabelFor } from "./member-tier";
-import { referralOfKind } from "./test-member";
+import { memberKindWhere, referralOfKind, type MemberKind } from "./test-member";
 import { isDoublePointsPerk } from "../onboarding/runtime/rules";
 import { VOID_REASON } from "../onboarding/runtime/visit-reason";
 import { activeProgramView } from "../onboarding/runtime/program-tier.port";
@@ -106,6 +106,8 @@ export interface ListMembersOptions {
    * also finds the members who hold no tier yet and are shown under it.
    */
   tier?: string;
+  /** Real members, test members, or both. Both when absent. */
+  kind?: MemberKind;
   limit: number;
   offset: number;
 }
@@ -201,15 +203,34 @@ export class MemberDirectoryService {
   }
 
   /**
+   * How many real and how many test members the clinic has, whatever the search, tier or kind
+   * a screen is showing, so it can label its real/test switch. Erased members are neither.
+   */
+  async kindCounts(clinicId: string): Promise<{ real: number; test: number }> {
+    const [real, test] = await Promise.all([
+      this.prisma.member.count({ where: { clinicId, erasedAt: null, ...memberKindWhere("real") } }),
+      this.prisma.member.count({ where: { clinicId, erasedAt: null, ...memberKindWhere("test") } })
+    ]);
+
+    return { real, test };
+  }
+
+  /**
    * Every tier label the clinic's members are shown under, with how many hold each, for the
    * members screen's filter. Read from the members themselves rather than the template, so a
    * tier a member still holds after the ladder was renamed stays findable.
+   *
+   * Real members only unless a kind says otherwise: the tiers are a figure about the clinic's
+   * members, and a test member is not one.
    */
-  async tiers(clinicId: string): Promise<Array<{ tier: string; count: number }>> {
+  async tiers(
+    clinicId: string,
+    kind: MemberKind = "real"
+  ): Promise<Array<{ tier: string; count: number }>> {
     const [groups, fallback] = await Promise.all([
       this.prisma.member.groupBy({
         by: ["tier"],
-        where: { clinicId, erasedAt: null },
+        where: { clinicId, erasedAt: null, ...memberKindWhere(kind) },
         _count: { _all: true }
       }),
       this.fallbackTier(clinicId)
@@ -250,7 +271,7 @@ export class MemberDirectoryService {
 
   /** The filter list() and count() share, so the total always matches the rows paged through. */
   private async listWhere(
-    options: Pick<ListMembersOptions, "clinicId" | "query" | "tier">
+    options: Pick<ListMembersOptions, "clinicId" | "query" | "tier" | "kind">
   ): Promise<Prisma.MemberWhereInput> {
     const search = this.searchWhere(options);
 
@@ -268,7 +289,7 @@ export class MemberDirectoryService {
   }
 
   private searchWhere(
-    options: Pick<ListMembersOptions, "clinicId" | "query">
+    options: Pick<ListMembersOptions, "clinicId" | "query" | "kind">
   ): Prisma.MemberWhereInput {
     const q = options.query?.trim();
 
@@ -277,6 +298,7 @@ export class MemberDirectoryService {
       // An erased member is not a member. The row survives only to keep the ledger's
       // foreign keys intact.
       erasedAt: null,
+      ...memberKindWhere(options.kind ?? "all"),
       ...(q
         ? {
             OR: [
