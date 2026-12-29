@@ -8,7 +8,11 @@ import {
 } from "@prisma/client";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { parseArguments, runWipeSandboxTwins } from "../../scripts/wipe-sandbox-twins";
+import {
+  describeDatabase,
+  parseArguments,
+  runWipeSandboxTwins
+} from "../../scripts/wipe-sandbox-twins";
 import { assertLocalDatabaseUrl } from "../assert-local-database";
 
 /**
@@ -165,7 +169,7 @@ const lines = () => {
 };
 
 const URL = "postgresql://weekend:s3cret@localhost:5432/voone?schema=public";
-const DATABASE = "localhost:5432/voone";
+const DATABASE = "weekend@localhost:5432/voone";
 
 beforeEach(async () => {
   assertLocalDatabaseUrl(process.env.DATABASE_URL);
@@ -218,7 +222,7 @@ describe("wipe-sandbox-twins", () => {
     });
 
     const text = out.text();
-    const connected = text.indexOf("localhost:5432/voone");
+    const connected = text.indexOf(DATABASE);
 
     expect(connected).toBeGreaterThanOrEqual(0);
     expect(connected).toBeLessThan(text.indexOf("Wiped"));
@@ -422,7 +426,7 @@ describe("wipe-sandbox-twins", () => {
           databaseUrl: URL,
           clinicIds: [seeded.twinId]
         })
-      ).rejects.toThrow(/--confirm-database "localhost:5432\/voone"/);
+      ).rejects.toThrow(/--confirm-database "weekend@localhost:5432\/voone"/);
 
       expect(revoke).not.toHaveBeenCalled();
       expect(await census(seeded.twinId)).toEqual(before);
@@ -521,6 +525,49 @@ describe("wipe-sandbox-twins", () => {
   });
 });
 
+describe("describeDatabase", () => {
+  it("names the user, host, port and database, never the password", () => {
+    expect(describeDatabase(URL)).toBe("weekend@localhost:5432/voone");
+    expect(describeDatabase(URL)).not.toContain("s3cret");
+  });
+
+  it("tells two Supabase pooler projects apart: the project reference is in the user", () => {
+    const pooler = (user: string) =>
+      `postgresql://${user}:s3cret@aws-0-eu-west-1.pooler.supabase.com:5432/postgres`;
+
+    expect(describeDatabase(pooler("postgres.projectaaaa"))).toBe(
+      "postgres.projectaaaa@aws-0-eu-west-1.pooler.supabase.com:5432/postgres"
+    );
+    expect(describeDatabase(pooler("postgres.projectaaaa"))).not.toBe(
+      describeDatabase(pooler("postgres.projectbbbb"))
+    );
+  });
+
+  it("names a URL with no user by host, port and database alone", () => {
+    expect(describeDatabase("postgresql://localhost:5432/voone")).toBe("localhost:5432/voone");
+  });
+
+  it("refuses a confirmation that names the host but not the user", async () => {
+    const before = await census(seeded.twinId);
+    const revoke = vi.fn(async () => true);
+
+    await expect(
+      runWipeSandboxTwins({
+        db,
+        revoke,
+        log: lines().log,
+        apply: true,
+        confirmDatabase: "localhost:5432/voone",
+        databaseUrl: URL,
+        clinicIds: [seeded.twinId]
+      })
+    ).rejects.toThrow(/Refusing to wipe/);
+
+    expect(revoke).not.toHaveBeenCalled();
+    expect(await census(seeded.twinId)).toEqual(before);
+  });
+});
+
 describe("parseArguments", () => {
   it("defaults to a dry run", () => {
     expect(parseArguments([])).toEqual({ apply: false, allowUnrevoked: false });
@@ -532,7 +579,7 @@ describe("parseArguments", () => {
         "--apply",
         "--allow-unrevoked",
         "--confirm-database",
-        "localhost:5432/voone",
+        "weekend@localhost:5432/voone",
         "--clinic",
         "a",
         "--clinic",
@@ -541,7 +588,7 @@ describe("parseArguments", () => {
     ).toEqual({
       apply: true,
       allowUnrevoked: true,
-      confirmDatabase: "localhost:5432/voone",
+      confirmDatabase: "weekend@localhost:5432/voone",
       clinicIds: ["a", "b"]
     });
   });

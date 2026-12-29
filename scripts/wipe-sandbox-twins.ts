@@ -12,12 +12,12 @@
  * Safe to repeat: wiping an already empty twin deletes nothing.
  *
  *   npx tsx scripts/wipe-sandbox-twins.ts                    # list the twins, change nothing
- *   npx tsx scripts/wipe-sandbox-twins.ts --apply --confirm-database <host:port/name>
+ *   npx tsx scripts/wipe-sandbox-twins.ts --apply --confirm-database <user@host:port/name>
  *   ... --clinic <twinId> [--clinic <twinId> ...]    # only these twins
  *   ... --allow-unrevoked                            # wipe even when a wallet pass could not be voided
  *
- * Every run prints the database host and name it is connected to (never the password). --apply
- * refuses to start unless --confirm-database repeats that exact `host:port/name`, so the target is
+ * Every run prints the database user, host and name it is connected to (never the password). --apply
+ * refuses to start unless --confirm-database repeats that exact `user@host:port/name`, so the target is
  * named by the operator and not inherited from whatever DATABASE_URL (or .env) happened to be set.
  *
  * A twin whose wallet passes could not all be voided at the provider (no credentials on this
@@ -66,7 +66,10 @@ export interface WipeSandboxTwinsResult {
   exitCode: number;
 }
 
-/** `host:port/name` of a connection string, never the user or password. */
+/**
+ * `user@host:port/name` of a connection string, never the password. The user is part of the name:
+ * on Supabase's session pooler the project reference is in the user, so two projects share a host.
+ */
 export const describeDatabase = (rawUrl: string | undefined): string => {
   if (!rawUrl) throw new Error("DATABASE_URL is not set.");
 
@@ -82,7 +85,9 @@ export const describeDatabase = (rawUrl: string | undefined): string => {
   const host = url.hostname || "(unix socket)";
   const port = url.port ? `:${url.port}` : "";
 
-  return `${host}${port}/${decodeURIComponent(url.pathname.replace(/^\//, ""))}`;
+  const user = url.username ? `${decodeURIComponent(url.username)}@` : "";
+
+  return `${user}${host}${port}/${decodeURIComponent(url.pathname.replace(/^\//, ""))}`;
 };
 
 /** A connection string in an error message may carry the password. */
@@ -283,10 +288,7 @@ const main = async (): Promise<void> => {
 if (/wipe-sandbox-twins\.[cm]?[jt]s$/.test(process.argv[1] ?? "")) {
   main()
     .catch((error: unknown) => {
-      console.error(
-        "Wiping the sandbox twins failed:",
-        error instanceof Error ? error.message : error
-      );
+      console.error("Wiping the sandbox twins failed:", describeError(error));
       process.exitCode = 1;
     })
     .finally(() => prisma.$disconnect());
