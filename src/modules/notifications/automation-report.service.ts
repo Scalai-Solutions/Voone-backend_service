@@ -10,12 +10,14 @@ import {
 /**
  * Read-only reporting on the automated wallet notifications (birthday + bono reminder),
  * the same picture `npm run notify:report` prints, served to the admin panel.
- * Test members never count here: not their notifications, deliveries or candidacies.
+ * Test members never change it: every figure is what it would be without them. Counts of messages
+ * sent use NOT_TEST_ONLY_NOTIFICATION; what shows an automation ran uses RAN_NOTIFICATION.
  * SELECT-only: nothing here writes, and callers are Voone staff endpoints.
  */
 
 import { NOT_TEST_ONLY_NOTIFICATION, REAL_MEMBER, REAL_VISIT_MEMBER } from "../members/test-member";
 import { AUTOMATION_NOTIFICATION_TYPES } from "./automations/catalog";
+import { RAN_NOTIFICATION } from "./automations/dispatch.service";
 import { resolveAutomations } from "./automations/automation-settings.service";
 
 const AUTOMATION_TYPES = [...AUTOMATION_NOTIFICATION_TYPES];
@@ -181,7 +183,7 @@ export class AutomationReportService {
       where: {
         type: { in: AUTOMATION_TYPES },
         createdAt: { gte: since },
-        ...NOT_TEST_ONLY_NOTIFICATION
+        ...RAN_NOTIFICATION
       },
       select: { clinicId: true, type: true, createdAt: true }
     });
@@ -252,9 +254,17 @@ export class AutomationReportService {
         clinicId: clinic.id,
         type: { in: AUTOMATION_TYPES },
         createdAt: { gte: since },
-        ...NOT_TEST_ONLY_NOTIFICATION
+        ...RAN_NOTIFICATION
       },
-      select: { id: true, type: true, status: true, notify: true, header: true, createdAt: true },
+      select: {
+        id: true,
+        type: true,
+        status: true,
+        notify: true,
+        header: true,
+        createdAt: true,
+        _count: { select: { deliveries: true } }
+      },
       orderBy: { createdAt: "desc" },
       take: NOTIFICATION_LIMIT
     });
@@ -288,7 +298,9 @@ export class AutomationReportService {
       return {
         id: n.id,
         type: n.type,
-        status: n.status,
+        // A daily run that reached only test members reads as the run it would have been without
+        // them: nobody due, so its row was never sent.
+        status: mine.length === 0 && n._count.deliveries > 0 ? NotificationStatus.QUEUED : n.status,
         notify: n.notify,
         header: n.header,
         createdAt: n.createdAt.toISOString(),

@@ -8,6 +8,7 @@ import {
 } from "@prisma/client";
 
 import { firstName, renderTemplate, type TemplateValues } from "../template";
+import { NOT_TEST_ONLY_NOTIFICATION } from "../../members/test-member";
 import { resolveAutomations } from "./automation-settings.service";
 import { automationDefinition } from "./catalog";
 
@@ -28,6 +29,12 @@ export interface DispatchRequest {
   recipients: readonly AutomationRecipient[];
   /** Stored on the Notification for the audit trail. */
   meta?: Record<string, unknown>;
+  /**
+   * The clinic's daily run of the event rather than one member's own message. Its row records
+   * that the run happened, so it is written even with nobody due, and the report counts it
+   * whoever was due (see RAN_NOTIFICATION).
+   */
+  scheduled?: boolean;
   /** Fixed copy for this send in place of the clinic's template for the event. */
   copy?: { header: string; body: string };
 }
@@ -44,6 +51,21 @@ export interface DispatchResult {
 export interface DeliveryEnqueuer {
   enqueueDelivery(deliveryId: string, delayMs?: number): Promise<void>;
 }
+
+/** Stored in the segmentJson of a daily run's notification. */
+const SCHEDULED_RUN = { scheduled: true } as const;
+
+/**
+ * Notifications that show an automation ran: all but those that exist only because of test
+ * members. A daily run counts whoever was due, since it leaves the same row when nobody is; for
+ * how many messages were sent, use NOT_TEST_ONLY_NOTIFICATION.
+ */
+export const RAN_NOTIFICATION: Prisma.NotificationWhereInput = {
+  OR: [
+    NOT_TEST_ONLY_NOTIFICATION,
+    { segmentJson: { path: ["scheduled"], equals: SCHEDULED_RUN.scheduled } }
+  ]
+};
 
 const WALLET_PROVIDERS = [WalletProviderType.GOOGLE, WalletProviderType.APPLE];
 const skipped = (reason: DispatchSkip): DispatchResult => ({
@@ -100,6 +122,13 @@ export class AutomationDispatchService {
       clinicId,
       request.recipients.map((recipient) => recipient.memberId)
     );
+
+    // A real member no card can reach still leaves a row, which the report counts as activity. A
+    // test member must not: with no delivery to tell it apart, that row would count too.
+    if (members.length === 0 && !request.scheduled && (await this.onlyTestMembers(request))) {
+      return { recipients: 0, deliveriesCreated: 0 };
+    }
+
     const valuesByMember = new Map(request.recipients.map((r) => [r.memberId, r.values ?? {}]));
     const notification = await this.prisma.notification.upsert({
       where: { clinicId_idempotencyKey: { clinicId, idempotencyKey } },
@@ -111,7 +140,11 @@ export class AutomationDispatchService {
         body: automation.body,
         notify: automation.notify,
         idempotencyKey,
-        segmentJson: { automation: event, ...request.meta } as Prisma.InputJsonValue
+        segmentJson: {
+          automation: event,
+          ...(request.scheduled ? SCHEDULED_RUN : {}),
+          ...request.meta
+        } as Prisma.InputJsonValue
       },
       update: {}
     });
@@ -165,6 +198,17 @@ export class AutomationDispatchService {
       recipients: members.length,
       deliveriesCreated: created.count
     };
+  }
+
+  private async onlyTestMembers({ clinicId, recipients }: DispatchRequest): Promise<boolean> {
+    if (recipients.length === 0) return false;
+
+    const ids = [...new Set(recipients.map((recipient) => recipient.memberId))];
+
+    return (
+      (await this.prisma.member.count({ where: { clinicId, id: { in: ids }, isTest: true } })) ===
+      ids.length
+    );
   }
 
   /**

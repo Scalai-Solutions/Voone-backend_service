@@ -335,7 +335,7 @@ export class NotificationService {
   ) {
     const member = await this.prisma.member.findFirst({
       where: { id: memberId, erasedAt: null },
-      select: { id: true, clinicId: true, consentMarketing: true }
+      select: { id: true, clinicId: true, consentMarketing: true, isTest: true }
     });
 
     if (!member) throw new NotificationNotFoundError("Member not found");
@@ -388,7 +388,13 @@ export class NotificationService {
       include: { deliveries: { select: { id: true } } }
     });
 
-    await this.audit(notification.id, member.clinicId, actor, "SINGLE_CREATED", 1);
+    await this.audit(
+      notification.id,
+      member.clinicId,
+      actor,
+      "SINGLE_CREATED",
+      member.isTest ? 0 : 1
+    );
     await Promise.all(
       notification.deliveries.map((delivery) => this.jobs.enqueueDelivery(delivery.id))
     );

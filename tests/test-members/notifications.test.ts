@@ -13,6 +13,9 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { NOT_TEST_ONLY_NOTIFICATION } from "../../src/modules/members/test-member";
 import { AudienceService } from "../../src/modules/notifications/audience.service";
 import { AutomationReportService } from "../../src/modules/notifications/automation-report.service";
+import { NotificationDispatcher } from "../../src/modules/notifications/automations/dispatcher";
+import { BirthdayTrigger } from "../../src/modules/notifications/automations/triggers/birthday.trigger";
+import { BonoInactiveTrigger } from "../../src/modules/notifications/automations/triggers/bono-inactive.trigger";
 import {
   NotificationService,
   type NotificationActor
@@ -356,6 +359,16 @@ describe("audience counts and sends", () => {
   });
 });
 
+describe("the audit of a single message", () => {
+  it("records no recipient for a test member and one for a real member", async () => {
+    const toTest = await service.single(testId, MESSAGE, actor);
+    const toReal = await service.single(realId, MESSAGE, actor);
+
+    expect(await recipientCountOf(toTest.id)).toBe(0);
+    expect(await recipientCountOf(toReal.id)).toBe(1);
+  });
+});
+
 describe("the figures of one notification", () => {
   const countsOf = async (id: string) => (await service.get(id, actor)).counts;
 
@@ -435,14 +448,10 @@ describe("the automation report", () => {
       milestoneReached: false,
       tierChanged: false
     });
-    for (const type of [
-      NotificationType.TIER,
-      NotificationType.BIRTHDAY,
-      NotificationType.BONO_REMINDER
-    ]) {
+    for (const type of [NotificationType.TIER, NotificationType.REVIEW_REQUEST]) {
       await sent(type, [testId]);
     }
-    expect(await db.notification.count({ where: { clinicId } })).toBe(5);
+    expect(await db.notification.count({ where: { clinicId } })).toBe(4);
 
     expect(await readings()).toEqual(before);
   });
@@ -460,4 +469,112 @@ describe("the automation report", () => {
       deliveries: [{ memberId: realId }]
     });
   });
+
+  const upgrade = (memberId: string) =>
+    service.processPointsCredit({
+      memberId,
+      newBalance: 10,
+      milestoneReached: false,
+      tierChanged: true,
+      tierUpgradedTo: "Oro"
+    });
+  const withoutCard = (memberId: string) => db.walletObject.deleteMany({ where: { memberId } });
+
+  it.each(["no card", "a card"])(
+    "does not move when a test member with %s goes up a tier",
+    async (card) => {
+      await db.clinicNotificationSettings.create({ data: { clinicId } });
+      if (card === "no card") await withoutCard(testId);
+      const before = await readings();
+
+      await upgrade(testId);
+      for (const id of [...queuedDeliveries]) await service.processDelivery(id);
+
+      expect(before.overview?.lastAutomationSentAt).toBeNull();
+      expect(await readings()).toEqual(before);
+      expect(reached).toEqual(card === "a card" ? [objectOf(testId)] : []);
+    }
+  );
+
+  it("still moves when a real member with no card goes up a tier, as before", async () => {
+    await withoutCard(realId);
+
+    await upgrade(realId);
+
+    expect((await readings()).overview?.lastAutomationSentAt).not.toBeNull();
+  });
+
+  /** The real daily tick, on this test's clinic only: other files share the database. */
+  const dailyTick = async () => {
+    const onlyThisClinic = db.$extends({
+      query: {
+        clinic: {
+          findMany: ({ args, query }) => query({ ...args, where: { ...args.where, id: clinicId } })
+        }
+      }
+    }) as unknown as PrismaClient;
+
+    queuedDeliveries.length = 0;
+    const summary = await new NotificationDispatcher(
+      onlyThisClinic,
+      service.automationSender,
+      [new BirthdayTrigger(db), new BonoInactiveTrigger(db)],
+      { timeZone: "UTC", hour: 9, minute: 0, lockKey: 900_000_000 + process.pid }
+    ).runOnce();
+
+    expect(summary).toMatchObject({ clinicsChecked: 1, failures: 0 });
+    for (const id of [...queuedDeliveries]) await service.processDelivery(id);
+  };
+
+  /** What the report shows, without the ids and times that differ between any two runs. */
+  const comparable = async () => {
+    const { overview, report } = await readings();
+    const day = overview?.lastAutomationSentAt?.slice(0, 10) ?? null;
+
+    return {
+      overview: { ...overview, lastAutomationSentAt: day },
+      report: {
+        ...report,
+        notifications: report?.notifications
+          .map((n) => ({ ...n, id: "", createdAt: n.createdAt.slice(0, 10) }))
+          .sort((left, right) => left.type.localeCompare(right.type))
+      }
+    };
+  };
+
+  it.each(["a card", "no card"])(
+    "shows the same daily run with nobody due and with only a test member (%s) due",
+    async (card) => {
+      const plan = await db.bonoPlan.create({
+        data: { clinicId, name: "Bono", pricePerSessionCents: 1_000, totalSessions: 5 }
+      });
+      const birthDate = (await db.member.findUniqueOrThrow({ where: { id: testId } })).birthDate;
+
+      await db.member.updateMany({ where: { clinicId }, data: { birthDate: null } });
+      if (card === "no card") await withoutCard(testId);
+      await dailyTick();
+      const nobody = await comparable();
+
+      expect(nobody.overview).toMatchObject({
+        recentBirthdayNotifications: 1,
+        recentBonoNotifications: 1,
+        totalNotificationsSent: 0,
+        settings: { birthdayLastRunDate: new Date().toISOString().slice(0, 10) }
+      });
+      expect(nobody.overview.lastAutomationSentAt).not.toBeNull();
+
+      await db.notification.deleteMany({ where: { clinicId } });
+      await db.member.update({ where: { id: testId }, data: { birthDate } });
+      const bono = await giveBono(testId, plan.id);
+
+      await db.memberBono.update({
+        where: { id: bono.id },
+        data: { startedAt: new Date("2020-01-01T00:00:00Z") }
+      });
+      await dailyTick();
+
+      expect(reached).toEqual(card === "a card" ? [objectOf(testId), objectOf(testId)] : []);
+      expect(await comparable()).toEqual(nobody);
+    }
+  );
 });
