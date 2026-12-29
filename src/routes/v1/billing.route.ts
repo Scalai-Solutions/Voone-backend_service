@@ -64,6 +64,11 @@ const BILLING_OFF = {
 } as const;
 
 const inviteBody = z.object({ includesOnboarding: z.boolean().default(false) });
+const priceCents = z.number().int().min(100).max(1_000_000).nullable().optional();
+/** `null` clears a field back to the standard price; a missing key leaves it alone. */
+const pricesBody = z
+  .object({ monthlyCents: priceCents, yearlyCents: priceCents })
+  .refine((body) => body.monthlyCents !== undefined || body.yearlyCents !== undefined);
 const startBody = z.object({ billingStartsAt: z.string().datetime().nullable() });
 
 /**
@@ -133,11 +138,70 @@ export const createBillingRouter = (deps: BillingRouterDeps): Router => {
         return;
       }
 
-      res.json(
-        deps.service
-          ? { enabled: true, ...(await deps.service.statusFor(req.params.clinicId)) }
-          : BILLING_OFF
-      );
+      if (!deps.service) {
+        res.json(BILLING_OFF);
+
+        return;
+      }
+
+      const [status, view] = await Promise.all([
+        deps.service.statusFor(req.params.clinicId),
+        deps.service.adminView(req.params.clinicId)
+      ]);
+
+      res.json({ enabled: true, ...status, ...view });
+    })
+  );
+
+  router.patch(
+    "/admin/clinics/:clinicId/billing/prices",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      requireAdmin(req);
+
+      const service = serviceOrThrow();
+      const body = pricesBody.safeParse(req.body);
+
+      if (!body.success) {
+        res.status(422).json({ code: "INVALID_BODY", message: "Los precios no son válidos." });
+
+        return;
+      }
+
+      // Before the service: it does not check the clinic, and a missing one would fail on the
+      // foreign key as a 500.
+      if (!(await deps.clinicExists(req.params.clinicId))) {
+        res.status(404).json({ code: "CLINIC_NOT_FOUND", message: "Not found" });
+
+        return;
+      }
+
+      await deps.assertNotSandbox(req.params.clinicId);
+
+      res.json(await service.setCustomPrices(req.params.clinicId, body.data));
+    })
+  );
+
+  router.post(
+    "/admin/clinics/:clinicId/billing/prices/apply",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      requireAdmin(req);
+
+      const service = serviceOrThrow();
+
+      if (!(await deps.clinicExists(req.params.clinicId))) {
+        res.status(404).json({ code: "CLINIC_NOT_FOUND", message: "Not found" });
+
+        return;
+      }
+
+      // This changes a live Stripe subscription: never for a twin.
+      await deps.assertNotSandbox(req.params.clinicId);
+
+      await service.applyPriceToSubscription(req.params.clinicId);
+
+      res.json({ ok: true });
     })
   );
 
@@ -188,6 +252,16 @@ export const createBillingRouter = (deps: BillingRouterDeps): Router => {
       }
 
       res.json(await service.checkoutForInvite(req.params.token, interval.data));
+    })
+  );
+
+  // Public, same credential and limiter as the checkout route. Base amounts in cents, before IVA,
+  // and nothing else about the clinic.
+  router.get(
+    "/billing/invites/:token/prices",
+    inviteLimiter,
+    asyncHandler(async (req, res) => {
+      res.json(await serviceOrThrow().invitePrices(req.params.token));
     })
   );
 
