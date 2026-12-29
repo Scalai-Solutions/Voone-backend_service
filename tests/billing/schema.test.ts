@@ -7,10 +7,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
  */
 const db = new PrismaClient();
 const SLUG = "billing-schema-a";
+const SLUG_B = "billing-schema-b";
 
 const clean = async () => {
   await db.stripeEvent.deleteMany({ where: { id: { startsWith: "evt_schema_" } } });
-  await db.clinic.deleteMany({ where: { slug: SLUG } });
+  await db.clinic.deleteMany({ where: { slug: { in: [SLUG, SLUG_B] } } });
 };
 
 describe("billing tables", () => {
@@ -50,5 +51,38 @@ describe("billing tables", () => {
 
     expect(await db.clinicBilling.count({ where: { clinicId: clinic.id } })).toBe(0);
     expect(await db.billingInvite.count({ where: { clinicId: clinic.id } })).toBe(0);
+  });
+
+  it("custom amounts default to null", async () => {
+    const clinic = await db.clinic.create({
+      data: { name: "Billing B", slug: SLUG_B, addressLine: "Calle 2", pincode: "28002" }
+    });
+    const row = await db.clinicBilling.create({ data: { clinicId: clinic.id } });
+
+    expect(row.customMonthlyCents).toBeNull();
+    expect(row.customYearlyCents).toBeNull();
+  });
+
+  it("a ClinicPayment is unique by stripeInvoiceId", async () => {
+    const clinic = await db.clinic.findUniqueOrThrow({ where: { slug: SLUG_B } });
+    const data = {
+      clinicId: clinic.id,
+      stripeInvoiceId: "in_schema_1",
+      amountPaidCents: 12100,
+      taxCents: 2100,
+      paidAt: new Date()
+    };
+
+    const payment = await db.clinicPayment.create({ data });
+    expect(payment.currency).toBe("eur");
+    await expect(db.clinicPayment.create({ data })).rejects.toMatchObject({ code: "P2002" });
+  });
+
+  it("deleting a clinic deletes its payments", async () => {
+    const clinic = await db.clinic.findUniqueOrThrow({ where: { slug: SLUG_B } });
+
+    await db.clinic.delete({ where: { id: clinic.id } });
+
+    expect(await db.clinicPayment.count({ where: { clinicId: clinic.id } })).toBe(0);
   });
 });
