@@ -132,12 +132,6 @@ export const GUARD_ALLOWLIST: readonly GuardException[] = [
       "Maintenance script: every member needs a card code, so its progress line counts everyone."
   },
   {
-    file: "scripts/check-legacy-balances.ts",
-    snippetStartsWith: 'prisma.pointsTransaction.groupBy({ by: ["memberId"],',
-    reason:
-      "Maintenance script: every balance that predates a programme matters, a test member's included."
-  },
-  {
     file: "scripts/report-notification-automations.ts",
     snippetStartsWith: "_count: { select: { deliveries: true } }",
     reason:

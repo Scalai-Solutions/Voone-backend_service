@@ -39,16 +39,19 @@ const MODELS = [
   "memberWalletMessage"
 ];
 
-/** Shared filters another file may import. "keeps the filter" below checks each definition. */
-const FILTERS = [
-  "REAL_MEMBER",
-  "REAL_VISIT_MEMBER",
-  "REFERRAL_BOTH_REAL",
-  "referralOfKind",
-  "NOT_TEST_ONLY_NOTIFICATION",
-  "RAN_NOTIFICATION",
-  "cardHolders"
-];
+/**
+ * Shared filters another file may import, with the `where` keys each one filters by: a later key
+ * of the same name replaces it. "keeps the filter" below checks both against each definition.
+ */
+const FILTERS = new Map<string, readonly string[]>([
+  ["REAL_MEMBER", ["isTest"]],
+  ["REAL_VISIT_MEMBER", ["member"]],
+  ["REFERRAL_BOTH_REAL", ["referrer", "referred"]],
+  ["referralOfKind", ["referrer", "referred"]],
+  ["NOT_TEST_ONLY_NOTIFICATION", ["NOT"]],
+  ["RAN_NOTIFICATION", ["OR"]],
+  ["cardHolders", ["isTest"]]
+]);
 
 /** Filters by the kind it is given; the literal "all" is no filter. */
 const KIND_FILTER = "memberKindWhere";
@@ -155,67 +158,124 @@ const valueOf = (
   return undefined;
 };
 
-/** Whether a `where` always leaves test members out, or asks for one kind of member. */
-const filters = (node: ts.Expression | undefined): boolean => {
-  if (!node) return false;
+/** Each key of a `where`, and whether what it holds in the end is a test-member filter. */
+type Keys = Map<string, boolean>;
 
+const importedKeys = (name: string): Keys | undefined => {
+  const keys = FILTERS.get(name);
+
+  return keys && new Map(keys.map((key) => [key, true]));
+};
+
+const functionKeys = (fn: ts.Expression): Keys | undefined =>
+  ts.isArrowFunction(fn) && !ts.isBlock(fn.body) ? keysOf(fn.body) : undefined;
+
+/** Whether one key's value filters; `isTest` itself does, unless it is left undefined. */
+const keyFilters = (name: string, value: ts.Expression): boolean => {
+  const inner = unwrap(value);
+
+  if (name === "isTest") return !(ts.isIdentifier(inner) && inner.text === "undefined");
+  if (!ts.isArrayLiteralExpression(inner)) return filters(inner);
+
+  return name === "OR"
+    ? inner.elements.length > 0 && inner.elements.every((element) => filters(element))
+    : name === "AND" && inner.elements.some((element) => filters(element));
+};
+
+/** The keys of a `where` in the order they are written, or undefined when it cannot be read. */
+const keysOf = (node: ts.Expression): Keys | undefined => {
   const value = unwrap(node);
 
   if (ts.isIdentifier(value)) {
     const definition = definitionOf(value);
 
-    if (definition === "unknown") return false;
+    if (definition === "unknown") return undefined;
 
-    return definition ? filters(definition) : FILTERS.includes(value.text);
+    return definition ? keysOf(definition) : importedKeys(value.text);
   }
 
   if (ts.isCallExpression(value)) {
-    if (!ts.isIdentifier(value.expression)) return false;
+    if (!ts.isIdentifier(value.expression)) return undefined;
 
     const definition = definitionOf(value.expression);
 
-    if (definition === "unknown") return false;
-    if (definition) return ts.isArrowFunction(definition) && returnsFilter(definition);
-    if (value.expression.text === KIND_FILTER) {
-      const kind = value.arguments[0];
+    if (definition === "unknown") return undefined;
+    if (definition) return functionKeys(definition);
+    if (value.expression.text !== KIND_FILTER) return importedKeys(value.expression.text);
 
-      return Boolean(kind) && !(ts.isStringLiteral(kind) && kind.text === "all");
-    }
+    const kind = value.arguments[0];
 
-    return FILTERS.includes(value.expression.text);
+    return new Map([
+      ["isTest", Boolean(kind) && !(ts.isStringLiteral(kind) && kind.text === "all")]
+    ]);
   }
 
-  // A filter on one branch only is no filter.
-  if (ts.isConditionalExpression(value)) return filters(value.whenTrue) && filters(value.whenFalse);
-  if (!ts.isObjectLiteralExpression(value)) return false;
+  if (ts.isConditionalExpression(value)) {
+    const whenTrue = keysOf(value.whenTrue);
+    const whenFalse = keysOf(value.whenFalse);
 
-  return value.properties.some((property) => {
-    if (ts.isSpreadAssignment(property)) return filters(property.expression);
+    return whenTrue && whenFalse && eitherOf(whenTrue, whenFalse);
+  }
+
+  if (!ts.isObjectLiteralExpression(value)) return undefined;
+
+  let keys: Keys = new Map();
+
+  for (const property of value.properties) {
+    if (ts.isSpreadAssignment(property)) {
+      keys = spreadOnto(keys, unwrap(property.expression));
+      continue;
+    }
 
     const name = nameOf(property);
 
-    if (name === "isTest") return true;
-    if (!name || !ts.isPropertyAssignment(property)) return false;
+    if (!name) continue;
 
-    // A referral has two members, and both sides must be of the kind asked for.
-    if (name === "referrer") {
-      return filters(property.initializer) && filters(valueOf(value, "referred"));
-    }
-    if (name === "referred") return false;
+    keys.set(
+      name,
+      ts.isPropertyAssignment(property)
+        ? keyFilters(name, property.initializer)
+        : ts.isShorthandPropertyAssignment(property) && keyFilters(name, property.name)
+    );
+  }
 
-    const inner = unwrap(property.initializer);
-
-    if (ts.isArrayLiteralExpression(inner)) {
-      return name === "OR"
-        ? inner.elements.length > 0 && inner.elements.every((element) => filters(element))
-        : name === "AND" && inner.elements.some((element) => filters(element));
-    }
-
-    return filters(inner);
-  });
+  return keys;
 };
 
-const returnsFilter = (fn: ts.ArrowFunction): boolean => !ts.isBlock(fn.body) && filters(fn.body);
+/** One of two sets of keys: a key filters only if it does in both. */
+const eitherOf = (one: Keys, other: Keys): Keys =>
+  new Map(
+    [...one.keys(), ...other.keys()].map((key) => [
+      key,
+      (one.get(key) ?? false) && (other.get(key) ?? false)
+    ])
+  );
+
+/** A later spread replaces the keys it holds. One that cannot be read may replace any of them. */
+const spreadOnto = (keys: Keys, spread: ts.Expression): Keys => {
+  if (ts.isConditionalExpression(spread)) {
+    return eitherOf(
+      spreadOnto(keys, unwrap(spread.whenTrue)),
+      spreadOnto(keys, unwrap(spread.whenFalse))
+    );
+  }
+
+  const added = keysOf(spread);
+
+  return added ? new Map([...keys, ...added]) : new Map();
+};
+
+/** Whether a `where` always leaves test members out, or asks for one kind of member. */
+const filters = (node: ts.Expression | undefined): boolean => {
+  const keys = node && keysOf(node);
+
+  if (!keys) return false;
+
+  // A referral has two members, and both sides must be of the kind asked for.
+  if (keys.get("referrer") && keys.get("referred")) return true;
+
+  return [...keys].some(([key, kept]) => kept && key !== "referrer" && key !== "referred");
+};
 
 /** `<anything>.<model>.<method>(...)`, or `<model>.<method>(...)` on a destructured delegate. */
 const modelCall = (node: ts.Node): { method: string; where?: ts.Expression } | undefined => {
@@ -393,9 +453,9 @@ describe("test members: no figure counts them", () => {
     });
   });
 
-  it.each(FILTERS.filter((name) => name !== "RAN_NOTIFICATION"))(
+  it.each([...FILTERS].filter(([name]) => name !== "RAN_NOTIFICATION"))(
     "%s keeps the filter in its definition",
-    (name) => {
+    (name, filteredKeys) => {
       const definitions = [...sources].flatMap(([file, text]) => {
         const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
 
@@ -409,7 +469,11 @@ describe("test members: no figure counts them", () => {
 
       const value = definitions[0].initializer;
 
-      expect(value && ts.isArrowFunction(value) ? returnsFilter(value) : filters(value)).toBe(true);
+      const keys = value && (ts.isArrowFunction(value) ? functionKeys(value) : keysOf(value));
+
+      expect([...(keys ?? [])].filter(([, kept]) => kept).map(([key]) => key)).toEqual(
+        filteredKeys
+      );
     }
   );
 });
@@ -420,6 +484,35 @@ describe("test members: what the guard accepts", () => {
   it.each([
     ["no where", "db.member.count()"],
     ["an unfiltered where", "db.member.count({ where: { clinicId } })"],
+    [
+      "a filter replaced by a later key",
+      "db.paidVisit.count({ where: { ...REAL_VISIT_MEMBER, member: { erasedAt: null } } })"
+    ],
+    [
+      "a filter replaced by a later spread",
+      "const m = { member: { erasedAt: null } }; db.paidVisit.count({ where: { ...REAL_VISIT_MEMBER, ...m } })"
+    ],
+    [
+      "a filter a later spread may replace",
+      "db.paidVisit.count({ where: { ...REAL_VISIT_MEMBER, ...(x ? { member: { id } } : {}) } })"
+    ],
+    [
+      "a filter before a spread it cannot read",
+      "const f = (more: W) => db.paidVisit.count({ where: { ...REAL_VISIT_MEMBER, ...more } })"
+    ],
+    [
+      "one side of a referral replaced",
+      "db.referral.count({ where: { ...REFERRAL_BOTH_REAL, referred: { erasedAt: null } } })"
+    ],
+    [
+      "a notification filter replaced",
+      "db.notification.count({ where: { ...NOT_TEST_ONLY_NOTIFICATION, NOT: { type } } })"
+    ],
+    ["the flag left undefined", "db.member.count({ where: { isTest: undefined } })"],
+    [
+      "the flag overwritten with undefined",
+      "db.member.count({ where: { ...REAL_MEMBER, isTest: undefined } })"
+    ],
     [
       "a call split over lines",
       "db.paidVisit\n  .groupBy({ by: ['memberId'], where: { clinicId } })"
@@ -466,6 +559,18 @@ describe("test members: what the guard accepts", () => {
   it.each([
     ["the flag itself", "db.member.count({ where: { clinicId, isTest: false } })"],
     ["a shared filter", "db.paidVisit.aggregate({ where: { clinicId, ...REAL_VISIT_MEMBER } })"],
+    [
+      "a later key that carries the filter itself",
+      "db.paidVisit.count({ where: { ...REAL_VISIT_MEMBER, member: { erasedAt: null, ...REAL_MEMBER } } })"
+    ],
+    [
+      "a later key that replaces nothing",
+      "db.paidVisit.count({ where: { ...REAL_VISIT_MEMBER, voidedAt: null, clinic: { id } } })"
+    ],
+    [
+      "a filter that comes after what it replaces",
+      "db.paidVisit.count({ where: { member: { erasedAt: null }, ...REAL_VISIT_MEMBER } })"
+    ],
     ["a filter on the member relation", "db.paidVisit.count({ where: { member: REAL_MEMBER } })"],
     [
       "a filtered constant",

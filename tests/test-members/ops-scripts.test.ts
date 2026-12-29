@@ -6,6 +6,8 @@ import {
   NotificationDeliveryStatus,
   NotificationStatus,
   NotificationType,
+  OnboardingProgramStatus,
+  PointsTransactionKind,
   PrismaClient,
   WalletProviderType,
   WalletSyncStatus
@@ -50,6 +52,8 @@ const wipe = async (): Promise<void> => {
   await db.notification.deleteMany({ where });
   await db.memberBono.deleteMany({ where });
   await db.bonoPlan.deleteMany({ where });
+  await db.pointsTransaction.deleteMany({ where });
+  await db.onboardingProgram.deleteMany({ where });
   await db.walletObject.deleteMany({ where: { member: where } });
   await db.member.deleteMany({ where });
   await db.clinic.deleteMany({ where: { slug: SLUG } });
@@ -91,6 +95,20 @@ const makeMember = async (name: string, phone: string, isTest: boolean): Promise
   });
 
   return member.id;
+};
+
+const givePointsBeforeProgramme = async (memberId: string, points: number): Promise<void> => {
+  await db.member.update({ where: { id: memberId }, data: { pointsBalance: points } });
+  await db.pointsTransaction.create({
+    data: {
+      clinicId,
+      memberId,
+      points,
+      kind: PointsTransactionKind.EARN,
+      idempotencyKey: `${SLUG}-${memberId}`,
+      createdAt: new Date("2026-01-15T00:00:00Z")
+    }
+  });
 };
 
 const notify = (type: NotificationType, memberIds: string[], daily = false) =>
@@ -163,6 +181,38 @@ describe("ops scripts leave test members out of what they report", () => {
 
       expect([...reportAfter].sort()).toEqual([...report].sort());
       expect(cardsAfter).toEqual(cards);
+    }
+  );
+
+  it(
+    "prints the same legacy balances with and without a test member",
+    { timeout: 60_000 },
+    async () => {
+      await db.onboardingProgram.create({
+        data: {
+          clinicId,
+          version: 1,
+          status: OnboardingProgramStatus.ACTIVO,
+          engineVersion: "test",
+          configVersion: "test",
+          answers: {},
+          output: {},
+          catalogSnapshot: [],
+          publishedAt: new Date("2026-06-01T00:00:00Z")
+        }
+      });
+      await givePointsBeforeProgramme(await makeMember("Real Legacy", "+34698110003", false), 40);
+
+      const legacy = async () =>
+        (await run("check-legacy-balances.ts")).split("\n").filter((line) => line.startsWith(SLUG));
+      const before = await legacy();
+
+      expect(before).toHaveLength(1);
+      expect(before[0]).toContain("heldPointsBeforeFirstProgramme=1 | balanceSum=40");
+
+      await givePointsBeforeProgramme(await makeMember("Prueba Legacy", "+34698110004", true), 500);
+
+      expect(await legacy()).toEqual(before);
     }
   );
 
