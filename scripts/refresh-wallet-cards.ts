@@ -8,6 +8,9 @@
  * per member, which re-PATCHes the clinic's Google class first and then sends each Apple card the
  * push that makes the phone collect the new pass. Nobody needs to install their card again.
  *
+ * Test members' cards are refreshed like any other, but the counts printed are of real members only
+ * (as `refreshClinicCards` returns), so a clinic whose only cards are test ones shows 0.
+ *
  * Safe to repeat: a sync only writes what the card says. It is done in batches with a pause (see
  * `enqueueInBatches`), because signing a pass is CPU-bound on the process that serves reception.
  *
@@ -40,6 +43,7 @@
 import "dotenv/config";
 
 import { prisma } from "../src/infrastructure/database/prisma-client";
+import { REAL_MEMBER } from "../src/modules/members/test-member";
 import { refreshClinicCards, walletQueue } from "../src/modules/wallet-refresh/clinic-card-refresh";
 
 const args = process.argv.slice(2);
@@ -58,7 +62,9 @@ const main = async (): Promise<void> => {
       id: true,
       name: true,
       _count: {
-        select: { members: { where: { erasedAt: null, walletObjects: { some: {} } } } }
+        select: {
+          members: { where: { erasedAt: null, ...REAL_MEMBER, walletObjects: { some: {} } } }
+        }
       }
     },
     orderBy: { name: "asc" }

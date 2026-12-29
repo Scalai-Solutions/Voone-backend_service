@@ -1568,14 +1568,14 @@ export class NotificationService {
     }
 
     // Real members only, as every figure; a test-only send shows its own deliveries instead.
-    const byStatus = (where: Prisma.NotificationDeliveryWhereInput) =>
+    const byStatus = (isTest: boolean) =>
       this.prisma.notificationDelivery.groupBy({
         by: ["status"],
-        where: { notificationId: notification.id, ...where },
+        where: { notificationId: notification.id, member: { isTest } },
         _count: { _all: true }
       });
-    const real = await byStatus(REAL_VISIT_MEMBER);
-    const rows = real.length > 0 ? real : await byStatus({});
+    const real = await byStatus(false);
+    const rows = real.length > 0 ? real : await byStatus(true);
     const count = (status: NotificationDeliveryStatus) =>
       rows.find((row) => row.status === status)?._count._all ?? 0;
 

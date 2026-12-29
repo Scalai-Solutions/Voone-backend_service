@@ -836,7 +836,8 @@ const clinicRows = async (clinicId: string): Promise<Record<string, unknown>> =>
 
 /**
  * The automation report counts notifications per type with a GROUP BY that has no order, so types
- * with equal counts come back in any order: those lists are compared sorted by type.
+ * with equal counts come back in any order: those lists are compared sorted by type. A send's
+ * deliveries, and their breakdown, tie in the same way when one member holds both wallets.
  */
 const typeCountsSorted = (value: unknown): unknown => {
   if (Array.isArray(value)) {
@@ -844,6 +845,14 @@ const typeCountsSorted = (value: unknown): unknown => {
     const isTypeCounts = items.every(
       (item) => typeof item === "object" && item !== null && "type" in item && "count" in item
     );
+
+    const isPerProvider = items.every(
+      (item) => typeof item === "object" && item !== null && "provider" in item && "status" in item
+    );
+
+    if (isPerProvider) {
+      return [...items].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    }
 
     return isTypeCounts && items.length > 0
       ? [...items].sort((a, b) => String((a as Json).type).localeCompare(String((b as Json).type)))
@@ -941,11 +950,15 @@ const platformLists = async (ownIds: string[]) => {
  * and members), so it is bracketed by direct counts that exclude sandboxes: if the two brackets
  * agree, nothing else moved in between and the route must equal them exactly. While the twin holds
  * members and a failed wallet object, a route that counted the twin would differ.
+ *
+ * Equal brackets are not proof that nothing moved: another file can delete one clinic and create
+ * the next between them, and the route may answer in the gap. So a difference is measured again
+ * before it is believed; a route that counts the twin differs on every attempt.
  */
 const expectedTotals = async () => {
   const [totalClinics, totalMembers, failures] = await Promise.all([
     db.clinic.count({ where: { isActive: true, isSandbox: false } }),
-    db.member.count({ where: { erasedAt: null, clinic: { isSandbox: false } } }),
+    db.member.count({ where: { erasedAt: null, clinic: { isSandbox: false }, isTest: false } }),
     db.walletObject.groupBy({
       by: ["provider"],
       where: { status: WalletSyncStatus.FAILED, member: { clinic: { isSandbox: false } } },
@@ -966,6 +979,8 @@ const expectedTotals = async () => {
 };
 
 const expectPlatformTotalsExcludeSandboxes = async (): Promise<void> => {
+  let difference: unknown;
+
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const before = await expectedTotals();
     const overview = (await read("/admin/overview", ADMIN)) as Json;
@@ -979,13 +994,19 @@ const expectPlatformTotalsExcludeSandboxes = async (): Promise<void> => {
         ((w.recentErrors as Json[]) ?? []).map((e) => [String(e.provider), Number(e.count)])
       );
 
-    expect(overview.totalClinics).toBe(before.totalClinics);
-    expect(overview.totalMembers).toBe(before.totalMembers);
-    expect(errors(overview.wallet as Json)).toEqual(before.failures);
-    expect(errors(wallet)).toEqual(before.failures);
+    try {
+      expect(overview.totalClinics).toBe(before.totalClinics);
+      expect(overview.totalMembers).toBe(before.totalMembers);
+      expect(errors(overview.wallet as Json)).toEqual(before.failures);
+      expect(errors(wallet)).toEqual(before.failures);
 
-    return;
+      return;
+    } catch (error) {
+      difference = error;
+    }
   }
+
+  if (difference) throw difference;
 
   throw new Error("the platform totals never held still long enough to compare");
 };
