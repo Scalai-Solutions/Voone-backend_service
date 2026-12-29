@@ -7,8 +7,10 @@ import { GRACE_DAYS } from "../../src/modules/billing/billing-access";
 import {
   AlreadyPaidError,
   BillingRequiredError,
+  InvalidPriceError,
   InviteNotFoundError,
-  NoSubscriptionError
+  NoSubscriptionError,
+  PortalNotConfiguredError
 } from "../../src/modules/billing/billing.errors";
 import { BillingService } from "../../src/modules/billing/billing.service";
 import { PrismaBillingGuard } from "../../src/modules/billing/billing.guard";
@@ -195,6 +197,45 @@ describe("checkoutForInvite", () => {
   });
 });
 
+describe("checkout with a custom amount", () => {
+  const tokenOf = async () =>
+    (await service.createInvite(clinicId, { includesOnboarding: false })).url.replace(
+      `${FRONTEND}/pago/`,
+      ""
+    );
+
+  it("checkout passes customAmountCents for the chosen interval when set", async () => {
+    await db.clinicBilling.create({
+      data: { clinicId, customMonthlyCents: 3000, customYearlyCents: 30000 }
+    });
+
+    await service.checkoutForInvite(await tokenOf(), "YEAR");
+    await service.checkoutForInvite(await tokenOf(), "MONTH");
+
+    expect(gateway.checkouts.map((c) => c.customAmountCents)).toEqual([30000, 3000]);
+  });
+
+  it("checkout passes none when only the other interval is custom", async () => {
+    await db.clinicBilling.create({ data: { clinicId, customMonthlyCents: 3000 } });
+
+    await service.checkoutForInvite(await tokenOf(), "YEAR");
+
+    expect(gateway.checkouts).toHaveLength(1);
+    expect("customAmountCents" in gateway.checkouts[0]!).toBe(false);
+  });
+
+  it("a clinic with no custom amount checks out with no customAmountCents, even when Stripe cannot be read for prices", async () => {
+    gateway.getGlobalPrices = async () => {
+      throw new Error("Stripe is down");
+    };
+
+    await service.checkoutForInvite(await tokenOf(), "MONTH");
+
+    expect(gateway.checkouts[0]?.customAmountCents).toBeUndefined();
+    expect(gateway.globalPriceReads).toBe(0);
+  });
+});
+
 describe("portalFor", () => {
   it("opens the customer portal and returns to the dashboard", async () => {
     await db.clinicBilling.create({
@@ -207,6 +248,38 @@ describe("portalFor", () => {
     expect(gateway.portals).toEqual([
       { customerId: "cus_9", returnUrl: `${FRONTEND}/dashboard`, allowPlanSwitch: true }
     ]);
+  });
+
+  it("allows plan switching only for a clinic with no custom amount", async () => {
+    await db.clinicBilling.create({
+      data: { clinicId, status: "ACTIVE", stripeCustomerId: "cus_9" }
+    });
+    await service.portalFor(clinicId);
+    await db.clinicBilling.update({ where: { clinicId }, data: { customMonthlyCents: 3000 } });
+    await service.portalFor(clinicId);
+    await db.clinicBilling.update({
+      where: { clinicId },
+      data: { customMonthlyCents: null, customYearlyCents: 30000 }
+    });
+    await service.portalFor(clinicId);
+    await db.clinicBilling.update({
+      where: { clinicId },
+      data: { customMonthlyCents: 3000, customYearlyCents: 30000 }
+    });
+    await service.portalFor(clinicId);
+
+    expect(gateway.portals.map((p) => p.allowPlanSwitch)).toEqual([true, false, false, false]);
+  });
+
+  it("lets a PortalNotConfiguredError from the gateway reach the caller", async () => {
+    await db.clinicBilling.create({
+      data: { clinicId, status: "ACTIVE", stripeCustomerId: "cus_9", customMonthlyCents: 3000 }
+    });
+    gateway.createPortalSession = async () => {
+      throw new PortalNotConfiguredError();
+    };
+
+    await expect(service.portalFor(clinicId)).rejects.toThrow(PortalNotConfiguredError);
   });
 
   it("refuses a clinic with no Stripe customer", async () => {
@@ -330,6 +403,217 @@ describe("PrismaBillingGuard", () => {
     await expect(guard.assertCanOperate(clinicId)).rejects.toMatchObject({
       statusCode: 402,
       message: expect.stringContaining("pago")
+    });
+  });
+});
+
+describe("custom prices", () => {
+  const makeBilling = (data: Record<string, unknown> = {}) =>
+    db.clinicBilling.create({ data: { clinicId, ...data } });
+
+  it("setCustomPrices sets, leaves and clears fields independently", async () => {
+    // No ClinicBilling row yet: it is created.
+    await service.setCustomPrices(clinicId, { monthlyCents: 3000, yearlyCents: 30000 });
+    expect(await db.clinicBilling.findUnique({ where: { clinicId } })).toMatchObject({
+      customMonthlyCents: 3000,
+      customYearlyCents: 30000
+    });
+
+    // undefined leaves the other field alone.
+    await service.setCustomPrices(clinicId, { monthlyCents: 3500 });
+    expect(await db.clinicBilling.findUnique({ where: { clinicId } })).toMatchObject({
+      customMonthlyCents: 3500,
+      customYearlyCents: 30000
+    });
+
+    // null clears one field only.
+    const view = await service.setCustomPrices(clinicId, { yearlyCents: null });
+    expect(await db.clinicBilling.findUnique({ where: { clinicId } })).toMatchObject({
+      customMonthlyCents: 3500,
+      customYearlyCents: null
+    });
+    expect(view).toEqual({
+      MONTH: { globalCents: 4900, customCents: 3500, effectiveCents: 3500 },
+      YEAR: { globalCents: 49000, customCents: null, effectiveCents: 49000 }
+    });
+
+    // An empty input changes nothing.
+    await service.setCustomPrices(clinicId, {});
+    expect(await db.clinicBilling.findUnique({ where: { clinicId } })).toMatchObject({
+      customMonthlyCents: 3500,
+      customYearlyCents: null
+    });
+  });
+
+  it("setCustomPrices rejects an amount that is not a positive whole number of cents", async () => {
+    for (const bad of [0, -100, 12.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]) {
+      await expect(service.setCustomPrices(clinicId, { monthlyCents: bad })).rejects.toThrow(
+        InvalidPriceError
+      );
+    }
+
+    await expect(service.setCustomPrices(clinicId, { yearlyCents: -1 })).rejects.toThrow(
+      InvalidPriceError
+    );
+    expect(await db.clinicBilling.findUnique({ where: { clinicId } })).toBeNull();
+  });
+
+  it("effectivePrices shows the standard prices when nothing is custom", async () => {
+    expect(await service.effectivePrices(clinicId)).toEqual({
+      MONTH: { globalCents: 4900, customCents: null, effectiveCents: 4900 },
+      YEAR: { globalCents: 49000, customCents: null, effectiveCents: 49000 }
+    });
+  });
+
+  it("effectivePrices falls back to custom-only when Stripe cannot be read", async () => {
+    await makeBilling({ customMonthlyCents: 3000 });
+    gateway.getGlobalPrices = async () => {
+      throw new Error("Stripe is down");
+    };
+
+    expect(await service.effectivePrices(clinicId)).toEqual({
+      MONTH: { globalCents: null, customCents: 3000, effectiveCents: 3000 },
+      YEAR: { globalCents: null, customCents: null, effectiveCents: null }
+    });
+  });
+
+  it("caches the global prices for 10 minutes and never caches a failed read", async () => {
+    let clock = NOW;
+    const cached = new BillingService(db, gateway, guard, {
+      frontendUrl: FRONTEND,
+      now: () => clock
+    });
+    let failing = true;
+    const read = gateway.getGlobalPrices.bind(gateway);
+
+    gateway.getGlobalPrices = async () => {
+      if (failing) throw new Error("Stripe is down");
+
+      return read();
+    };
+
+    expect((await cached.effectivePrices(clinicId)).MONTH.globalCents).toBeNull();
+
+    failing = false;
+    expect((await cached.effectivePrices(clinicId)).MONTH.globalCents).toBe(4900);
+    expect(gateway.globalPriceReads).toBe(1);
+
+    gateway.globalPrices = { productId: "prod_fake", amountCents: { MONTH: 5900, YEAR: 59000 } };
+    clock = new Date(NOW.getTime() + 9 * 60 * 1000);
+    expect((await cached.effectivePrices(clinicId)).MONTH.globalCents).toBe(4900);
+    expect(gateway.globalPriceReads).toBe(1);
+
+    clock = new Date(NOW.getTime() + 10 * 60 * 1000);
+    expect((await cached.effectivePrices(clinicId)).MONTH.globalCents).toBe(5900);
+    expect(gateway.globalPriceReads).toBe(2);
+  });
+
+  it("invitePrices returns effective amounts and rejects an unknown token", async () => {
+    await makeBilling({ customYearlyCents: 30000 });
+    const { url } = await service.createInvite(clinicId, { includesOnboarding: false });
+    const token = url.replace(`${FRONTEND}/pago/`, "");
+
+    expect(await service.invitePrices(token)).toEqual({ MONTH: 4900, YEAR: 30000 });
+    await expect(service.invitePrices("nope")).rejects.toThrow(InviteNotFoundError);
+
+    await db.billingInvite.updateMany({ data: { usedAt: NOW } });
+    await expect(service.invitePrices(token)).rejects.toThrow(InviteNotFoundError);
+  });
+});
+
+describe("applyPriceToSubscription", () => {
+  it("sends the custom amount for the subscription's interval", async () => {
+    await db.clinicBilling.create({
+      data: {
+        clinicId,
+        status: "ACTIVE",
+        interval: "YEAR",
+        stripeSubscriptionId: "sub_apply",
+        customMonthlyCents: 3000,
+        customYearlyCents: 30000
+      }
+    });
+
+    await service.applyPriceToSubscription(clinicId);
+
+    expect(gateway.subscriptionPriceUpdates).toEqual([
+      { subscriptionId: "sub_apply", interval: "YEAR", amountCents: 30000 }
+    ]);
+  });
+
+  it("sends null (global price id) after the custom amount is cleared", async () => {
+    await db.clinicBilling.create({
+      data: {
+        clinicId,
+        status: "PAST_DUE",
+        interval: "MONTH",
+        stripeSubscriptionId: "sub_apply",
+        customMonthlyCents: 3000
+      }
+    });
+    await service.setCustomPrices(clinicId, { monthlyCents: null });
+
+    await service.applyPriceToSubscription(clinicId);
+
+    expect(gateway.subscriptionPriceUpdates).toEqual([
+      { subscriptionId: "sub_apply", interval: "MONTH", amountCents: null }
+    ]);
+  });
+
+  it("throws NoSubscriptionError without an active or past-due subscription", async () => {
+    await expect(service.applyPriceToSubscription(clinicId)).rejects.toThrow(NoSubscriptionError);
+
+    for (const status of ["CANCELED", "NONE"] as const) {
+      await db.clinicBilling.upsert({
+        where: { clinicId },
+        create: { clinicId, status, interval: "MONTH", stripeSubscriptionId: "sub_x" },
+        update: { status, interval: "MONTH", stripeSubscriptionId: "sub_x" }
+      });
+      await expect(service.applyPriceToSubscription(clinicId)).rejects.toThrow(NoSubscriptionError);
+    }
+
+    await db.clinicBilling.update({
+      where: { clinicId },
+      data: { status: "ACTIVE", stripeSubscriptionId: null }
+    });
+    await expect(service.applyPriceToSubscription(clinicId)).rejects.toThrow(NoSubscriptionError);
+    expect(gateway.subscriptionPriceUpdates).toHaveLength(0);
+  });
+});
+
+describe("adminView", () => {
+  it("lists the last 12 payments newest first with the prices", async () => {
+    await db.clinicBilling.create({ data: { clinicId, customMonthlyCents: 3000 } });
+    await db.clinicPayment.createMany({
+      data: Array.from({ length: 14 }, (_, i) => ({
+        clinicId,
+        stripeInvoiceId: `in_${PREFIX}_${i}`,
+        invoiceNumber: `N-${i}`,
+        amountPaidCents: 3630,
+        taxCents: 630,
+        paidAt: new Date(NOW.getTime() - (14 - i) * DAY),
+        hostedInvoiceUrl: i === 13 ? "https://invoice.test/13" : null
+      }))
+    });
+
+    const view = await service.adminView(clinicId);
+
+    expect(view.payments).toHaveLength(12);
+    expect(view.payments.map((p) => p.invoiceNumber)).toEqual(
+      Array.from({ length: 12 }, (_, i) => `N-${13 - i}`)
+    );
+    expect(view.payments[0]).toEqual({
+      invoiceNumber: "N-13",
+      amountPaidCents: 3630,
+      taxCents: 630,
+      currency: "eur",
+      paidAt: new Date(NOW.getTime() - DAY),
+      hostedInvoiceUrl: "https://invoice.test/13"
+    });
+    expect(view.prices.MONTH).toEqual({
+      globalCents: 4900,
+      customCents: 3000,
+      effectiveCents: 3000
     });
   });
 });

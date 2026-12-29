@@ -31,6 +31,17 @@ export class PortalNotConfiguredError extends AppError {
   }
 }
 
+/** A custom price that is not a positive whole number of cents. */
+export class InvalidPriceError extends AppError {
+  constructor() {
+    super("El precio debe ser un importe positivo en céntimos, sin decimales.", {
+      statusCode: 400,
+      code: "BILLING_INVALID_PRICE",
+      expose: true
+    });
+  }
+}
+
 /** A webhook whose signature did not verify. Never exposes why. */
 export class BillingSignatureError extends AppError {
   constructor(cause?: unknown) {
