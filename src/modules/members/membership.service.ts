@@ -3,6 +3,7 @@ import type { BillingGuard } from "../billing/billing.guard";
 import type { Clinic, Member, PrismaClient } from "@prisma/client";
 import type { z } from "zod";
 
+import { TestMemberContactError } from "../../common/errors/membership.errors";
 import { isUniqueViolation } from "../../common/utils/prisma-errors";
 import { withMemberCode } from "./member-code";
 import { madridYear } from "./member-since";
@@ -31,6 +32,28 @@ export interface SignUpResult {
 }
 
 /**
+ * Refuses a sign-up that gives a test member's phone or email. Counting it as a re-scan would
+ * leave a real person without a card, and creating them would give two people one contact.
+ */
+const refuseTestMemberContact = async (
+  db: PrismaClient,
+  clinicId: string,
+  contact: { phone: string; email?: string }
+): Promise<void> => {
+  const tester = await db.member.findFirst({
+    where: {
+      clinicId,
+      isTest: true,
+      erasedAt: null,
+      OR: [{ phone: contact.phone }, ...(contact.email ? [{ email: contact.email }] : [])]
+    },
+    select: { id: true }
+  });
+
+  if (tester) throw new TestMemberContactError();
+};
+
+/**
  * Registers a member of a clinic, idempotently.
  *
  * Inserts first and recovers from the conflict, rather than reading then writing. A
@@ -47,6 +70,8 @@ export const signUpMember = async (
   billingGuard?: BillingGuard
 ): Promise<SignUpResult> => {
   let created: Member | null;
+
+  await refuseTestMemberContact(db, clinic.id, input);
 
   // A clinic whose payment is not in order signs up no NEW members. Someone who is already a member
   // and scans again is recognised as before: that is a counter, not a new person.
@@ -65,6 +90,10 @@ export const signUpMember = async (
     if (!isUniqueViolation(error, ["clinicId", "phone"])) {
       throw error;
     }
+
+    // Again, because the row that blocked the insert may be a test member created since the first
+    // check. Outside the try below, which would swallow the refusal.
+    await refuseTestMemberContact(db, clinic.id, input);
 
     try {
       // Addressed by the composite unique key directly, so this is one round trip and

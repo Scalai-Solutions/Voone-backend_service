@@ -1,5 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
+import { TestFlagNotAllowedError } from "../../common/errors/membership.errors";
+
 /**
  * Shared filters for test members (Member.isTest): members of the real clinic who behave like
  * any other member but never count in a clinic or platform figure and never change real data.
@@ -52,3 +54,13 @@ export const referralOfKind = (isTest: boolean): Prisma.ReferralWhereInput => ({
   referrer: { isTest },
   referred: { isTest }
 });
+
+/**
+ * Refuses a request body that carries `isTest`, whatever its value. The flag is set once, by the
+ * staff add; a sign-up or an edit that names it is refused rather than quietly stripped.
+ */
+export const refuseTestFlag = (body: unknown): void => {
+  if (typeof body === "object" && body !== null && "isTest" in body) {
+    throw new TestFlagNotAllowedError();
+  }
+};

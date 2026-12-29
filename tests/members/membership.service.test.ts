@@ -57,7 +57,8 @@ const uniqueViolation = () =>
 
 const db = (member: Record<string, unknown>, livePrograms = 0) =>
   ({
-    member,
+    // No test member holds the contact unless a test says so.
+    member: { findFirst: vi.fn().mockResolvedValue(null), ...member },
     // A clinic without a live programme unless asked: new members take the template's lowest tier.
     onboardingProgram: { count: vi.fn().mockResolvedValue(livePrograms) },
     clinicTemplate: {
@@ -252,6 +253,17 @@ describe("signUpMember", () => {
     );
     expect(create).toHaveBeenCalledOnce();
     expect(update).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a test member created between the check and the insert, without counting it", async () => {
+    const findFirst = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({ id: "tester" });
+    const create = vi.fn().mockRejectedValue(uniqueViolation());
+    const update = vi.fn();
+
+    await expect(
+      signUpMember(db({ findFirst, create, update }), AUREA, INPUT, "qr_signup", NOW)
+    ).rejects.toMatchObject({ statusCode: 409, code: "TEST_MEMBER_CONTACT" });
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("does not swallow other database failures", async () => {

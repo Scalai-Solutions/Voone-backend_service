@@ -17,7 +17,11 @@ import { createRequireStaffKey } from "../../common/middleware/staff-key";
 import { config } from "../../config/env";
 import { memberUpdateSchema } from "../../modules/members/membership.schema";
 import type { MemberDirectoryService } from "../../modules/members/member-directory.service";
-import { parseMemberKind, type MemberKind } from "../../modules/members/test-member";
+import {
+  parseMemberKind,
+  refuseTestFlag,
+  type MemberKind
+} from "../../modules/members/test-member";
 import type { CardRef } from "../../wallet/engine/wallet-pass-provider.interface";
 
 export interface MemberDirectoryRouterDeps {
@@ -261,6 +265,8 @@ export const createMemberDirectoryRouter = (deps: MemberDirectoryRouterDeps): Ro
       const clinicId = await deps.clinicIdForSlug(req.params.slug);
 
       if (!clinicId) throw new ClinicNotFoundError(req.params.slug);
+
+      refuseTestFlag(req.body);
 
       const patch = parse(memberUpdateSchema, req.body);
 

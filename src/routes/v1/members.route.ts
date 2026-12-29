@@ -11,6 +11,8 @@ import { Router, type RequestHandler } from "express";
 import { z } from "zod";
 
 import {
+  MemberKindMismatchError,
+  MemberMatchAmbiguousError,
   MemberNotFoundError,
   MembershipValidationError
 } from "../../common/errors/membership.errors";
@@ -49,6 +51,8 @@ import {
   cleanMemberName
 } from "../../modules/members/member-name";
 import {
+  birthDateSchema,
+  memberSexSchema,
   membershipSignupSchema,
   PRIVACY_REQUIRED_MESSAGE,
   privacyAcceptanceMissing,
@@ -56,6 +60,7 @@ import {
 } from "../../modules/members/membership.schema";
 import { signUpMember } from "../../modules/members/membership.service";
 import { normalizeSpanishMobile } from "../../modules/members/phone-es";
+import { refuseTestFlag } from "../../modules/members/test-member";
 import { buildWalletRegistry, buildWalletSyncQueue } from "../../wallet/wallet.composition";
 import { LoyaltyCard } from "../../wallet/engine/loyalty-card";
 import {
@@ -195,15 +200,43 @@ const staffMemberSchema = z
         }
 
         return normalized;
-      })
+      }),
+    /** Never coerced: the string "false" would create a test member. */
+    isTest: z.boolean("Valor no válido").default(false)
   })
-  .transform(({ name, email, phone }) => ({
+  .transform(({ name, email, phone, isTest }) => ({
     name,
+    isTest,
     email,
     phone: phone?.e164 ?? null,
     phoneRaw: phone?.raw ?? null,
     phoneRegionAssumed: phone?.regionAssumed ?? false
   }));
+
+/**
+ * What only a test add may carry. Read for a test add alone, so a real one keeps ignoring these
+ * keys exactly as it always has: staff do not answer them on a client's behalf.
+ */
+const testMemberDetailsSchema = z.object({
+  birthDate: birthDateSchema.optional(),
+  sex: memberSexSchema.optional(),
+  /** Lenient, like the sign-up form's: a code nobody holds never costs the member. */
+  referralCode: z.string().trim().max(80).optional()
+});
+
+type TestMemberDetails = z.infer<typeof testMemberDetailsSchema>;
+
+const parseBody = <T>(schema: z.ZodType<T>, body: unknown): T => {
+  const parsed = schema.safeParse(body);
+
+  if (!parsed.success) {
+    throw new MembershipValidationError(
+      parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")
+    );
+  }
+
+  return parsed.data;
+};
 
 const creditSchema = z.object({
   points: z.coerce.number().int().min(1).max(1_000_000),
@@ -472,31 +505,87 @@ const requireEdge = createRequireEdge(config.EDGE_SHARED_SECRET);
  * One route, one implementation.
  */
 
+/**
+ * The member a staff add refers to, or null when it is somebody new.
+ *
+ * Reads EVERY match. Emails are not unique within a clinic, and the phone and the email of one
+ * request can belong to two people, so taking whichever row came back first could rename the
+ * wrong person or miss that one of them is of the other kind.
+ *
+ * - Any match of the other kind refuses the add: a test member and a real one never overwrite
+ *   each other.
+ * - The holder of the phone is the member: the phone is the identity, and it is unique.
+ * - A shared email with no phone to tell its holders apart refuses the add.
+ */
+const findStaffAddMatch = async (
+  clinicId: string,
+  input: { email: string; phone: string | null; isTest: boolean }
+) => {
+  const matches = await prisma.member.findMany({
+    where: {
+      clinicId,
+      erasedAt: null,
+      OR: [{ email: input.email }, ...(input.phone ? [{ phone: input.phone }] : [])]
+    },
+    select: { id: true, phone: true, isTest: true }
+  });
+
+  if (matches.some((match) => match.isTest !== input.isTest)) {
+    throw new MemberKindMismatchError(input.isTest);
+  }
+
+  const phoneHolder = input.phone
+    ? matches.find((match) => match.phone === input.phone)
+    : undefined;
+
+  if (phoneHolder) return phoneHolder;
+  if (matches.length > 1) throw new MemberMatchAmbiguousError();
+
+  return matches[0] ?? null;
+};
+
+/**
+ * Who sent a test member. Never fails the add: the member exists by now, and the response says
+ * whether the referral was recorded so the tester is not left guessing.
+ */
+const recordStaffReferral = async (input: {
+  clinicId: string;
+  memberId: string;
+  code: string;
+  existing: boolean;
+}): Promise<{ recorded: boolean; reason?: string }> => {
+  // A referral is for someone new, as at sign-up.
+  if (input.existing) return { recorded: false, reason: "existing_member" };
+  if (!referralService) return { recorded: false, reason: "referrals_unavailable" };
+
+  try {
+    const outcome = await referralService.register({
+      clinicId: input.clinicId,
+      referredMemberId: input.memberId,
+      code: input.code
+    });
+
+    return outcome.registered ? { recorded: true } : { recorded: false, reason: outcome.reason };
+  } catch (error) {
+    console.error("[referral] could not register a referral at a staff add", {
+      memberId: input.memberId,
+      error: error instanceof Error ? error.message : String(error)
+    });
+
+    return { recorded: false, reason: "error" };
+  }
+};
+
 membersRouter.post(
   "/clinics/:slug/members/pass",
   requireStaff,
   asyncHandler(async (req, res) => {
     const clinic = await findClinicForStaff(prisma, req.params.slug);
-    const parsed = staffMemberSchema.safeParse(req.body);
-
-    if (!parsed.success) {
-      const details = parsed.error.issues
-        .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
-        .join("; ");
-
-      throw new MembershipValidationError(details);
-    }
-
-    const existing = await prisma.member.findFirst({
-      where: {
-        clinicId: clinic.id,
-        erasedAt: null,
-        OR: [
-          { email: parsed.data.email },
-          ...(parsed.data.phone ? [{ phone: parsed.data.phone }] : [])
-        ]
-      }
-    });
+    const input = parseBody(staffMemberSchema, req.body);
+    const details: TestMemberDetails = input.isTest
+      ? parseBody(testMemberDetailsSchema, req.body)
+      : {};
+    const existing = await findStaffAddMatch(clinic.id, input);
 
     // A clinic whose payment is not in order adds no new members. An existing one, matched by email
     // or phone above, is only updated, as before.
@@ -506,13 +595,13 @@ membersRouter.post(
       ? await prisma.member.update({
           where: { id: existing.id },
           data: {
-            name: parsed.data.name,
-            email: parsed.data.email,
-            ...(parsed.data.phone
+            name: input.name,
+            email: input.email,
+            ...(input.phone
               ? {
-                  phone: parsed.data.phone,
-                  phoneRaw: parsed.data.phoneRaw,
-                  phoneRegionAssumed: parsed.data.phoneRegionAssumed
+                  phone: input.phone,
+                  phoneRaw: input.phoneRaw,
+                  phoneRegionAssumed: input.phoneRegionAssumed
                 }
               : {}),
             signupCount: { increment: 1 },
@@ -520,33 +609,52 @@ membersRouter.post(
           }
         })
       : await withMemberCode(async (code) => {
+          const now = new Date();
           const baseTier = await baseTierCodeForClinic(prisma, clinic.id);
 
           return prisma.member.create({
             data: {
               clinicId: clinic.id,
-              name: parsed.data.name,
-              email: parsed.data.email,
-              phone: parsed.data.phone,
-              phoneRaw: parsed.data.phoneRaw,
-              phoneRegionAssumed: parsed.data.phoneRegionAssumed,
+              name: input.name,
+              email: input.email,
+              phone: input.phone,
+              phoneRaw: input.phoneRaw,
+              phoneRegionAssumed: input.phoneRegionAssumed,
               code,
-              memberSince: new Date().getFullYear(),
+              memberSince: now.getFullYear(),
               tier: baseTier,
-              consentMarketing: false,
+              isTest: input.isTest,
+              // Staff cannot consent for a client. A tester consents for themselves, and needs to:
+              // single and segment sends only reach members who did.
+              consentMarketing: input.isTest,
+              consentMarketingAt: input.isTest ? now : null,
+              birthDate: details.birthDate,
+              birthYear: details.birthDate?.getUTCFullYear(),
+              sex: details.sex,
               consentSource: "staff_entry",
               privacyPolicyVersion: clinic.privacyPolicyVersion,
-              lastSignupAt: new Date()
+              lastSignupAt: now
             }
           });
         });
+
+    // Before the pass and the summary are built, so both carry the welcome credit.
+    const referral = details.referralCode
+      ? await recordStaffReferral({
+          clinicId: clinic.id,
+          memberId: member.id,
+          code: details.referralCode,
+          existing: existing !== null
+        })
+      : undefined;
 
     const wallet = await issueWalletPasses(member.id);
     const summary = await findMemberForSummary(member.id);
 
     res.status(existing ? 200 : 201).json({
       member: await toStaffMemberSummary(summary),
-      wallet
+      wallet,
+      ...(referral ? { referral } : {})
     });
   })
 );
@@ -792,6 +900,8 @@ membersRouter.post(
     // that does not exist. The PUBLIC resolver, even for a staff entry: a sandbox twin is never
     // signed up to from here (staff add test members through /members/pass).
     const clinic = await findClinicBySlug(prisma, req.params.slug);
+
+    refuseTestFlag(req.body);
 
     const parsed = membershipSignupSchema.safeParse(req.body);
 
