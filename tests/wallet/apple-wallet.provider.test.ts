@@ -116,7 +116,7 @@ class InMemoryDeviceRepository implements PassDeviceRepository {
   }
 }
 
-const WEB_SERVICE_URL = "https://api.voone.ai/api";
+const WEB_SERVICE_URL = "https://passes.voone.es/api";
 
 const builtPassFor = (card: LoyaltyCard): BuiltPass => ({
   buffer: Buffer.from(`signed:${card.serialNumber}`),

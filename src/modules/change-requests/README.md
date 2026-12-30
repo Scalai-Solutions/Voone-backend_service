@@ -105,7 +105,7 @@ name such as `SENDGRID_HTTP_401`, `NO_RECIPIENT`; never a response body or an ad
 
 Owner recipients are all OWNER users of the clinic; with none, the clinic's `billingEmail`;
 with neither, nothing is sent and `lastEmailError` is `NO_RECIPIENT`. `VOONE_SUPPORT_EMAIL`
-(optional, e.g. `business@voone.ai`): unset skips the Voone-side mails and records
+(optional, e.g. `info@voone.es`): unset skips the Voone-side mails and records
 `VOONE_SUPPORT_EMAIL not set`.
 
 ## Automatic approval (treatments and bonos)

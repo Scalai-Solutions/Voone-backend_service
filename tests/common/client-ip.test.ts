@@ -21,7 +21,7 @@ const request = (
 describe("clientIp, on a request that did NOT prove it came through the edge", () => {
   it("ignores CF-Connecting-IP, because anyone can set it on a direct request", () => {
     // The regression this exists for: the origin is reachable at *.up.railway.app and at
-    // api.voone.ai, neither proxied. Trusting this header handed every caller an
+    // api.voone.es, neither proxied. Trusting this header handed every caller an
     // unlimited supply of rate-limit buckets.
     const ip = clientIp(request({ "cf-connecting-ip": "1.2.3.4", "x-forwarded-for": "9.9.9.9" }));
 

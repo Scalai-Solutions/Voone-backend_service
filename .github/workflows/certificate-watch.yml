@@ -32,7 +32,7 @@ jobs:
       - name: Check what the Apple pass certificate has left
         env:
           # Overridable so a staging deployment can be watched with the same workflow.
-          API_BASE: ${{ vars.VOONE_API_BASE || 'https://api.voone.ai' }}
+          API_BASE: ${{ vars.VOONE_API_BASE || 'https://api.voone.es' }}
           STAFF_KEY: ${{ secrets.STAFF_API_KEY }}
         run: |
           set -euo pipefail
