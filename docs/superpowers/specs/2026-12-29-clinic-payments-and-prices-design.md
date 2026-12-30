@@ -21,12 +21,14 @@ Success: an admin opens Clinics and sees, per clinic, when it last paid and how 
 Goals: the three changes above; history of paid invoices per clinic on the clinic page; works with the existing webhook and checkout flow.
 
 Non-goals:
+
 - Setting up the live Stripe account. It is unfinished (US account); everything is built and tested in a sandbox (decided earlier).
 - Discounts, coupons, other currencies (EUR only), trials, refunds and credit notes. A refund does not change the stored payment (my call, listed as a known gap).
 - Invoicing or Verifactu compliance (still open in the billing design).
 - Letting a custom-priced clinic switch plan itself in the Stripe portal.
 
 Anti-goals (a failure even if it "works"):
+
 - A clinic without a custom price must see no change at all: same Stripe call, same prices, same portal.
 - A custom-priced clinic must never silently fall to the standard price (for example by switching plan in the portal).
 - A price change must never charge anyone a surprise amount mid-period.
@@ -34,6 +36,7 @@ Anti-goals (a failure even if it "works"):
 ## Approaches
 
 Per-clinic prices, three options (see the conversation):
+
 - **A. Amounts stored in Voone, price sent to Stripe at checkout (chosen).** Simplest; can charge more or less than the default; nothing to manage in Stripe per clinic.
 - B. A named Stripe price per clinic. Easier to find in the Stripe dashboard, but more Stripe objects and the portal still cannot switch plans.
 - C. A discount per clinic. Keeps portal plan switching, but cannot charge more than the default and invoices show list price plus discount.

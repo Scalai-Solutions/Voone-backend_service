@@ -42,11 +42,13 @@ Failure modes the tasks' main tests do not exercise on their own; each is pinned
 ### Task 1: Schema — custom amounts and `ClinicPayment`
 
 **Files:**
+
 - Modify: `prisma/schema.prisma` (`ClinicBilling`, `Clinic`, new model)
 - Create: `prisma/migrations/20261229180000_clinic_payments_and_prices/migration.sql` (generate with `npx prisma migrate dev --name clinic_payments_and_prices` against the local DB, then rename to this timestamp if needed)
 - Test: `tests/billing/schema.test.ts` (extend)
 
 **Interfaces:**
+
 - Produces: `ClinicBilling.customMonthlyCents Int?`, `ClinicBilling.customYearlyCents Int?`; model `ClinicPayment { id String @id @default(uuid()); clinicId String; clinic Clinic @relation(onDelete: Cascade); stripeInvoiceId String @unique; invoiceNumber String?; amountPaidCents Int; taxCents Int; currency String @default("eur"); paidAt DateTime; periodStart DateTime?; periodEnd DateTime?; hostedInvoiceUrl String?; createdAt DateTime @default(now()); @@index([clinicId, paidAt]); @@index([paidAt]) }`; `Clinic.payments ClinicPayment[]`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/billing/schema.test.ts`: `"a ClinicPayment is unique by stripeInvoiceId"` (second create with the same id rejects with P2002), `"deleting a clinic deletes its payments"`, `"custom amounts default to null"`.
@@ -58,11 +60,13 @@ Failure modes the tasks' main tests do not exercise on their own; each is pinned
 ### Task 2: Stripe gateway — checkout `price_data`, portal choice, invoices, global prices, subscription price
 
 **Files:**
+
 - Modify: `src/modules/billing/billing.types.ts`, `billing.gateway.ts`, `billing.config.ts`, `stripe.gateway.ts`, `billing.errors.ts`
 - Modify: `tests/billing/fake-gateway.ts`
 - Test: `tests/billing/stripe-gateway.test.ts` (extend)
 
 **Interfaces:**
+
 - Produces in `billing.types.ts`:
   - `PaidInvoice { invoiceId: string; number: string | null; amountPaidCents: number; taxCents: number; currency: string; paidAt: Date; periodStart: Date | null; periodEnd: Date | null; hostedInvoiceUrl: string | null }`
   - the `invoice.paid` variant of `BillingEvent` gains `invoice: PaidInvoice | null` (null when `amount_paid` is 0)
@@ -88,11 +92,13 @@ Failure modes the tasks' main tests do not exercise on their own; each is pinned
 ### Task 3: Record payments from `invoice.paid`
 
 **Files:**
+
 - Create: `src/modules/billing/clinic-payment.ts`
 - Modify: `src/modules/billing/billing-event.service.ts`
 - Test: `tests/billing/billing-event.service.test.ts` (extend)
 
 **Interfaces:**
+
 - Consumes: `PaidInvoice`, the `invoice.paid` event's `invoice` (Task 2).
 - Produces: `recordClinicPayment(db: Pick<Prisma.TransactionClient, "clinicPayment">, clinicId: string, invoice: PaidInvoice): Promise<void>`, an upsert by `stripeInvoiceId` (update leaves the row unchanged except filling null fields). Used again by Task 8.
 
@@ -111,10 +117,12 @@ Failure modes the tasks' main tests do not exercise on their own; each is pinned
 ### Task 4: Billing service — custom prices, checkout, portal, apply
 
 **Files:**
+
 - Modify: `src/modules/billing/billing.service.ts`, `billing.errors.ts`
 - Test: `tests/billing/billing.service.test.ts` (extend)
 
 **Interfaces:**
+
 - Consumes: gateway methods and `GlobalPrices` (Task 2).
 - Produces on `BillingService`:
   - `effectivePrices(clinicId: string): Promise<PriceView>` where `PriceView = Record<BillingInterval, { globalCents: number | null; customCents: number | null; effectiveCents: number | null }>` (a `null` global/effective means Stripe could not be read and there is no custom amount).
@@ -141,10 +149,12 @@ Failure modes the tasks' main tests do not exercise on their own; each is pinned
 ### Task 5: Billing routes — admin prices, apply, public invite prices, admin view
 
 **Files:**
+
 - Modify: `src/routes/v1/billing.route.ts`, `src/routes/v1/index.ts` only if wiring needs it
 - Test: `tests/billing/billing.route.test.ts` (extend)
 
 **Interfaces:**
+
 - Consumes: Task 4's service methods.
 - Produces routes (all admin routes: staff key + `requireAdmin`, clinic exists, `assertNotSandbox`, 503 when billing is off):
   - `PATCH /admin/clinics/:clinicId/billing/prices`, body zod `{ monthlyCents: int 100..1000000 | null (optional), yearlyCents: same }`, at least one field; 200 → `PriceView`; 422 `INVALID_BODY` otherwise.
@@ -161,10 +171,12 @@ Failure modes the tasks' main tests do not exercise on their own; each is pinned
 ### Task 6: Admin clinics payload — `lastPayment`
 
 **Files:**
+
 - Modify: `src/routes/v1/admin-clinics.route.ts` (the list and detail responses; `toAdminClinicSummary` or the handlers that call it)
 - Test: create `tests/admin/clinic-last-payment.test.ts` (use `tests/admin/admin-clinics.harness.ts`)
 
 **Interfaces:**
+
 - Produces: every clinic object in `GET /v1/admin/clinics` and `GET /v1/admin/clinics/:clinicId` carries `lastPayment: { paidAt: string; amountCents: number; currency: string } | null` (`amountCents` = `amountPaidCents`, IVA included). Loaded with one `clinicPayment.findMany({ where: { clinicId: { in } }, orderBy: [{ clinicId: "asc" }, { paidAt: "desc" }], distinct: ["clinicId"] })` per response.
 
 - [ ] **Step 1: Write failing tests:** `"list returns each clinic's newest payment"`, `"a clinic with no payments has lastPayment null"`, `"the list loads payments with one query"` (spy on `prisma.clinicPayment.findMany`, expect 1 call for a page of 3 clinics), `"detail returns lastPayment"`.
@@ -176,10 +188,12 @@ Failure modes the tasks' main tests do not exercise on their own; each is pinned
 ### Task 7: Platform metrics — revenue
 
 **Files:**
+
 - Modify: `src/modules/dashboard/platform-metrics.service.ts`
 - Test: the existing platform-metrics test file (find with `grep -rl PlatformMetricsService tests`) — extend
 
 **Interfaces:**
+
 - Produces on `PlatformMetrics`: `revenue: { collectedThisMonthCents: number; collectedTotalCents: number; payingClinics: number; pastDueClinics: number }` (net of IVA: sum of `amountPaidCents - taxCents`; month = Madrid calendar month via the existing `inMonth`; `payingClinics` = real clinics with at least one payment; `pastDueClinics` = real clinics whose `ClinicBilling.status` is `PAST_DUE`). `ClinicMetricsRow` gains `lastPaymentAt: string | null` and `collectedTotalCents: number`. Sandbox clinics are excluded (`clinic: REAL_CLINIC`).
 
 - [ ] **Step 1: Write failing tests:** `"revenue sums payments net of IVA, total and this month"`, `"a payment on 31 Dec 23:30 Madrid time counts in December"`, `"sandbox clinics' payments are excluded"`, `"pastDueClinics counts PAST_DUE real clinics"`, `"breakdown rows carry lastPaymentAt and collectedTotalCents"`.
@@ -191,10 +205,12 @@ Failure modes the tasks' main tests do not exercise on their own; each is pinned
 ### Task 8: Backfill script
 
 **Files:**
+
 - Create: `scripts/backfill-clinic-payments.ts`
 - Test: `tests/billing/backfill-clinic-payments.test.ts`
 
 **Interfaces:**
+
 - Consumes: `gateway.listPaidInvoices`, `recordClinicPayment` (Task 3).
 - Produces: `export async function backfillClinicPayments(deps: { prisma: PrismaClient; gateway: Pick<BillingGateway, "listPaidInvoices">; apply: boolean; log: (line: string) => void }): Promise<{ clinics: number; invoices: number; created: number }>`. For every `ClinicBilling` with a `stripeCustomerId` of a non-sandbox clinic, lists paid invoices (amount > 0) and, only with `apply`, upserts them; a dry run writes nothing and logs what it would add. The CLI part (parses `--apply`, builds the real `StripeGateway` from env, refuses to run when billing settings are missing) follows the pattern of `scripts/wipe-sandbox-twins.ts`.
 
@@ -211,11 +227,13 @@ Failure modes the tasks' main tests do not exercise on their own; each is pinned
 ### Task 9: Types and helpers
 
 **Files:**
+
 - Modify: `src/lib/api-client.ts` (`Clinic` gets `lastPayment: { paidAt: string; amountCents: number; currency: string } | null`), `src/lib/admin-api.ts` (`PlatformMetrics.revenue`; breakdown rows `lastPaymentAt`, `collectedTotalCents`), `src/lib/billing.ts` (`BillingStatusView` gains optional `prices?: PriceView; payments?: PaymentRow[]`)
 - Create: `src/lib/billing-prices.ts`
 - Test: `src/lib/billing-prices.test.ts`
 
 **Interfaces:**
+
 - Produces in `billing-prices.ts`: `type PriceView = Record<"MONTH" | "YEAR", { globalCents: number | null; customCents: number | null; effectiveCents: number | null }>`; `type PaymentRow = { invoiceNumber: string | null; amountPaidCents: number; taxCents: number; currency: string; paidAt: string; hostedInvoiceUrl: string | null }`; `withVatCents(baseCents: number): number` (`Math.round(base * 1.21)`); `euroInputToCents(text: string): number | null` (accepts "129", "129,50", "129.50"; null when empty or not a positive amount with at most 2 decimals); `centsToEuroInput(cents: number): string` ("129,50"); `formatPaymentDate(iso: string): string` (day, month short, year in Europe/Madrid).
 
 - [ ] **Step 1: Write failing tests:** `withVatCents(12900) === 15609`, `withVatCents(129000) === 156090`, `euroInputToCents("129,50") === 12950`, `"129.5" → 12950`, `"" → null`, `"-5" → null`, `"1,234" → null`, `centsToEuroInput(12950) === "129,50"`, `formatPaymentDate("2026-12-31T23:30:00Z")` is the 1 Jan 2027 date in Madrid.
@@ -227,9 +245,11 @@ Failure modes the tasks' main tests do not exercise on their own; each is pinned
 ### Task 10: Clinics list columns and Métricas revenue
 
 **Files:**
+
 - Modify: `src/components/admin/clinics-list.tsx`, `src/app/(admin)/admin/metrics/page.tsx`
 
 **Interfaces:**
+
 - Consumes: `Clinic.lastPayment`, `PlatformMetrics.revenue`, breakdown fields (Task 9).
 
 - [ ] **Step 1: Clinics list.** Add two columns, "Último pago" (`formatPaymentDate`, "Sin pagos" in the muted colour when null) and "Importe" (`formatCents(amountCents)`, "—" when null), to both the header row and each row, updating the `lg:grid-cols-[…]` template on both (add `130px_120px`), and hiding the existing "Diseños" value only if space requires it (do not remove columns without need). Mobile stays stacked: show the two values on one line under the contact block.
@@ -241,10 +261,12 @@ Failure modes the tasks' main tests do not exercise on their own; each is pinned
 ### Task 11: Clinic billing panel (prices, history), proxies, payment page
 
 **Files:**
+
 - Modify: `src/components/admin/clinic-billing-panel.tsx`, `src/lib/billing-server.ts` (types only if needed), `src/lib/api-client.ts` (`getBillingInvitePrices(token)`), `src/app/pago/[token]/page.tsx`
 - Create: `src/app/api/admin/clinics/[clinicId]/billing/prices/route.ts` (PATCH proxy), `src/app/api/admin/clinics/[clinicId]/billing/prices/apply/route.ts` (POST proxy), modelled on `src/app/api/admin/clinics/[clinicId]/billing/route.ts`
 
 **Interfaces:**
+
 - Consumes: `BillingStatusView.prices/payments`, helpers (Task 9); backend routes (Task 5).
 
 - [ ] **Step 1: Proxies.** The two routes forward to `/v1/admin/clinics/:clinicId/billing/prices` (PATCH, JSON body validated to `{ monthlyCents?, yearlyCents? }` integers/null before forwarding, never the raw body) and `…/prices/apply` (POST), admin session checked as the sibling route does.

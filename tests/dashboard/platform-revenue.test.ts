@@ -93,9 +93,9 @@ describe("platform revenue", () => {
       const after = await read(c, MID_DECEMBER);
 
       expect(after.revenue.collectedTotalCents - before.revenue.collectedTotalCents).toBe(35_000);
-      expect(
-        after.revenue.collectedThisMonthCents - before.revenue.collectedThisMonthCents
-      ).toBe(15_000);
+      expect(after.revenue.collectedThisMonthCents - before.revenue.collectedThisMonthCents).toBe(
+        15_000
+      );
       expect(after.revenue.payingClinics - before.revenue.payingClinics).toBe(2);
     });
   });
