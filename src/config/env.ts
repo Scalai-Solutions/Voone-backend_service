@@ -259,7 +259,7 @@ const envSchema = z.object({
   /**
    * Where Voone's own change-request mail goes (a new ticket, a clinic's reply, a reopen).
    * Unset, those mails are skipped and the ticket records `lastEmailError`; clinic-bound mail
-   * is unaffected. Example: business@voone.es.
+   * is unaffected. Example: info@voone.es.
    */
   VOONE_SUPPORT_EMAIL: z.preprocess(
     blankIsUnset,
