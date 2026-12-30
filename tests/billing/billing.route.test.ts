@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { errorHandler } from "../../src/common/middleware/error-handler";
 import { findClinicBySlug } from "../../src/modules/clinics/clinic.service";
+import { IntervalMismatchError } from "../../src/modules/billing/billing.errors";
 import { BillingService } from "../../src/modules/billing/billing.service";
 import { PrismaBillingGuard } from "../../src/modules/billing/billing.guard";
 import { assertNotSandbox } from "../../src/modules/sandbox/sandbox.guard";
@@ -34,9 +35,14 @@ const clean = async () => {
 };
 
 const start = async (
-  options: { billingOn?: boolean; staffKey?: string; inviteLimit?: number } = {}
+  options: {
+    billingOn?: boolean;
+    staffKey?: string;
+    inviteLimit?: number;
+    priceLimit?: number;
+  } = {}
 ): Promise<string> => {
-  const { billingOn = true, staffKey, inviteLimit } = options;
+  const { billingOn = true, staffKey, inviteLimit, priceLimit } = options;
   const guard = new PrismaBillingGuard(db);
   const service = billingOn
     ? new BillingService(db, gateway, guard, { frontendUrl: FRONTEND })
@@ -54,7 +60,8 @@ const start = async (
       assertNotSandbox: (id) => assertNotSandbox(db, id),
       staffKey,
       failClosed: false,
-      inviteRateLimit: inviteLimit
+      inviteRateLimit: inviteLimit,
+      priceRateLimit: priceLimit
     })
   );
   app.use(errorHandler);
@@ -372,6 +379,273 @@ describe("POST /clinics/:slug/billing/portal", () => {
   });
 });
 
+describe("PATCH /admin/clinics/:clinicId/billing/prices", () => {
+  const path = () => `/admin/clinics/${clinicId}/billing/prices`;
+
+  it("rejects non-admins", async () => {
+    const base = await start();
+
+    for (const headers of [OWNER, { "x-actor-role": "manager" }, {} as Record<string, string>]) {
+      expect((await call(base, "PATCH", path(), headers, { monthlyCents: 3000 })).status).toBe(403);
+    }
+    expect(await db.clinicBilling.count({ where: { clinicId } })).toBe(0);
+  });
+
+  it("validates bounds and an empty body", async () => {
+    const base = await start();
+
+    for (const bad of [
+      {},
+      { monthlyCents: 99 },
+      { monthlyCents: 1_000_001 },
+      { yearlyCents: 12.5 },
+      { yearlyCents: "3000" },
+      { monthlyCents: 0 }
+    ]) {
+      const { status, body } = await call(base, "PATCH", path(), ADMIN, bad);
+
+      expect(status).toBe(422);
+      expect(body.code).toBe("INVALID_BODY");
+    }
+    expect(await db.clinicBilling.count({ where: { clinicId } })).toBe(0);
+  });
+
+  it("stores and clears amounts", async () => {
+    const base = await start();
+    const set = await call(base, "PATCH", path(), ADMIN, {
+      monthlyCents: 3000,
+      yearlyCents: 30000
+    });
+
+    expect(set.status).toBe(200);
+    expect(set.body).toEqual({
+      MONTH: { globalCents: 4900, customCents: 3000, effectiveCents: 3000 },
+      YEAR: { globalCents: 49000, customCents: 30000, effectiveCents: 30000 }
+    });
+
+    // One field left alone, the other cleared back to the standard price.
+    const cleared = await call(base, "PATCH", path(), ADMIN, { yearlyCents: null });
+
+    expect(cleared.status).toBe(200);
+    expect(cleared.body).toEqual({
+      MONTH: { globalCents: 4900, customCents: 3000, effectiveCents: 3000 },
+      YEAR: { globalCents: 49000, customCents: null, effectiveCents: 49000 }
+    });
+    expect(await db.clinicBilling.findUniqueOrThrow({ where: { clinicId } })).toMatchObject({
+      customMonthlyCents: 3000,
+      customYearlyCents: null
+    });
+  });
+
+  it("answers 404 for a clinic that does not exist", async () => {
+    const base = await start();
+    const { status, body } = await call(
+      base,
+      "PATCH",
+      "/admin/clinics/nope/billing/prices",
+      ADMIN,
+      { monthlyCents: 3000 }
+    );
+
+    expect(status).toBe(404);
+    expect(body.code).toBe("CLINIC_NOT_FOUND");
+  });
+
+  it("on a sandbox clinic is blocked", async () => {
+    await db.clinic.update({ where: { id: clinicId }, data: { isSandbox: true } });
+    const base = await start();
+    const { status, body } = await call(base, "PATCH", path(), ADMIN, { monthlyCents: 3000 });
+
+    expect(status).toBe(403);
+    expect(body.code).toBe("SANDBOX_ACTION_BLOCKED");
+    expect(await db.clinicBilling.count({ where: { clinicId } })).toBe(0);
+  });
+});
+
+describe("POST /admin/clinics/:clinicId/billing/prices/apply", () => {
+  const path = () => `/admin/clinics/${clinicId}/billing/prices/apply`;
+
+  it("calls the gateway once and returns ok", async () => {
+    await db.clinicBilling.create({
+      data: {
+        clinicId,
+        status: "ACTIVE",
+        interval: "MONTH",
+        stripeSubscriptionId: "sub_9",
+        customMonthlyCents: 3000
+      }
+    });
+    const base = await start();
+
+    expect(await call(base, "POST", path(), ADMIN)).toMatchObject({
+      status: 200,
+      body: { ok: true }
+    });
+    expect(gateway.subscriptionPriceUpdates).toEqual([
+      { subscriptionId: "sub_9", interval: "MONTH", amountCents: 3000 }
+    ]);
+  });
+
+  it("refuses non-admins, unknown clinics and sandbox clinics without touching Stripe", async () => {
+    const base = await start();
+
+    expect((await call(base, "POST", path(), OWNER)).status).toBe(403);
+    expect(
+      (await call(base, "POST", "/admin/clinics/nope/billing/prices/apply", ADMIN)).status
+    ).toBe(404);
+    await db.clinic.update({ where: { id: clinicId }, data: { isSandbox: true } });
+    expect((await call(base, "POST", path(), ADMIN)).status).toBe(403);
+    expect(gateway.subscriptionPriceUpdates).toHaveLength(0);
+  });
+
+  it("answers 409 BILLING_INTERVAL_MISMATCH with the Spanish message when the live interval differs", async () => {
+    await db.clinicBilling.create({
+      data: { clinicId, status: "ACTIVE", interval: "MONTH", stripeSubscriptionId: "sub_9" }
+    });
+    gateway.updateSubscriptionPrice = async () => {
+      throw new IntervalMismatchError();
+    };
+    const base = await start();
+    const { status, body } = await call(base, "POST", path(), ADMIN);
+
+    expect(status).toBe(409);
+    expect(body.code).toBe("BILLING_INTERVAL_MISMATCH");
+    expect(body.message).toMatch(/periodicidad/);
+  });
+
+  it("answers 409 when the clinic has no subscription", async () => {
+    const base = await start();
+
+    expect((await call(base, "POST", path(), ADMIN)).status).toBe(409);
+    expect(gateway.subscriptionPriceUpdates).toHaveLength(0);
+  });
+});
+
+describe("GET /admin/clinics/:clinicId/billing with prices and payments", () => {
+  it("includes prices and payments", async () => {
+    await db.clinicBilling.create({
+      data: { clinicId, status: "ACTIVE", interval: "MONTH", customMonthlyCents: 3000 }
+    });
+    await db.clinicPayment.create({
+      data: {
+        clinicId,
+        stripeInvoiceId: "in_route_1",
+        invoiceNumber: "VOONE-0001",
+        amountPaidCents: 3630,
+        taxCents: 630,
+        paidAt: new Date("2027-01-05T10:00:00.000Z"),
+        hostedInvoiceUrl: "https://invoice.fake/1"
+      }
+    });
+    const base = await start();
+    const { status, body } = await call(base, "GET", `/admin/clinics/${clinicId}/billing`, ADMIN);
+
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ enabled: true, status: "ACTIVE", interval: "MONTH" });
+    expect(body.prices).toEqual({
+      MONTH: { globalCents: 4900, customCents: 3000, effectiveCents: 3000 },
+      YEAR: { globalCents: 49000, customCents: null, effectiveCents: 49000 }
+    });
+    expect(body.payments).toEqual([
+      {
+        invoiceNumber: "VOONE-0001",
+        amountPaidCents: 3630,
+        taxCents: 630,
+        currency: "eur",
+        paidAt: "2027-01-05T10:00:00.000Z",
+        hostedInvoiceUrl: "https://invoice.fake/1"
+      }
+    ]);
+  });
+
+  it("leaves prices and payments out when billing is off", async () => {
+    const base = await start({ billingOn: false });
+    const { body } = await call(base, "GET", `/admin/clinics/${clinicId}/billing`, ADMIN);
+
+    expect(body.enabled).toBe(false);
+    expect(body).not.toHaveProperty("prices");
+    expect(body).not.toHaveProperty("payments");
+  });
+});
+
+describe("GET /billing/invites/:token/prices", () => {
+  const link = async (base: string) =>
+    String(
+      (await call(base, "POST", `/admin/clinics/${clinicId}/billing/invites`, ADMIN, {})).body.url
+    ).replace(`${FRONTEND}/pago/`, "");
+
+  it("returns effective amounts and 404s for a bad token", async () => {
+    await db.clinicBilling.create({ data: { clinicId, customMonthlyCents: 3000 } });
+    const base = await start({ staffKey: "secret" });
+    const created = await call(
+      base,
+      "POST",
+      `/admin/clinics/${clinicId}/billing/invites`,
+      { ...ADMIN, "x-voone-staff-key": "secret" },
+      {}
+    );
+    const token = String(created.body.url).replace(`${FRONTEND}/pago/`, "");
+
+    // No staff key, no role: the link itself is the credential, and it reveals only the amounts.
+    const { status, body } = await call(base, "GET", `/billing/invites/${token}/prices`);
+
+    expect(status).toBe(200);
+    expect(body).toEqual({ MONTH: 3000, YEAR: 49000 });
+
+    const missing = await call(base, "GET", "/billing/invites/not-a-real-token/prices");
+
+    expect(missing.status).toBe(404);
+    expect(missing.body.code).toBe("BILLING_INVITE_NOT_FOUND");
+    expect(JSON.stringify(missing.body)).not.toMatch(/clinic|Billing route/i);
+  });
+
+  it("answers 404 for a used or expired link", async () => {
+    const base = await start();
+    const token = await link(base);
+
+    await db.billingInvite.updateMany({ where: { clinicId }, data: { usedAt: new Date() } });
+    expect((await call(base, "GET", `/billing/invites/${token}/prices`)).status).toBe(404);
+
+    await db.billingInvite.updateMany({
+      where: { clinicId },
+      data: { usedAt: null, expiresAt: new Date(Date.now() - DAY) }
+    });
+    expect((await call(base, "GET", `/billing/invites/${token}/prices`)).status).toBe(404);
+  });
+
+  it("is rate limited per link", async () => {
+    const base = await start({ priceLimit: 2 });
+    const statuses: number[] = [];
+
+    for (let i = 0; i < 4; i += 1) {
+      statuses.push((await call(base, "GET", "/billing/invites/guess-one/prices")).status);
+    }
+
+    expect(statuses).toEqual([404, 404, 429, 429]);
+  });
+
+  it("is not blocked when the checkout limit for the same link is used up", async () => {
+    const base = await start({ inviteLimit: 1 });
+    const checkout = () => call(base, "GET", "/billing/invites/guess-one?interval=month");
+
+    expect((await checkout()).status).toBe(404);
+    expect((await checkout()).status).toBe(429);
+
+    expect((await call(base, "GET", "/billing/invites/guess-one/prices")).status).toBe(404);
+  });
+
+  it("allows far more than the ten checkout attempts by default", async () => {
+    const base = await start();
+    const statuses = new Set<number>();
+
+    for (let i = 0; i < 15; i += 1) {
+      statuses.add((await call(base, "GET", "/billing/invites/guess-one/prices")).status);
+    }
+
+    expect([...statuses]).toEqual([404]);
+  });
+});
+
 describe("billing off", () => {
   it("answers 503 on every route that needs Stripe", async () => {
     const base = await start({ billingOn: false });
@@ -381,6 +655,22 @@ describe("billing off", () => {
     ).toBe(503);
     expect((await call(base, "GET", "/billing/invites/x")).status).toBe(503);
     expect((await call(base, "POST", `/clinics/${slug}/billing/portal`, OWNER)).status).toBe(503);
+  });
+
+  it("answers 503 on the new admin routes", async () => {
+    const base = await start({ billingOn: false });
+
+    expect(
+      (
+        await call(base, "PATCH", `/admin/clinics/${clinicId}/billing/prices`, ADMIN, {
+          monthlyCents: 3000
+        })
+      ).status
+    ).toBe(503);
+    expect(
+      (await call(base, "POST", `/admin/clinics/${clinicId}/billing/prices/apply`, ADMIN)).status
+    ).toBe(503);
+    expect((await call(base, "GET", "/billing/invites/x/prices")).status).toBe(503);
   });
 });
 

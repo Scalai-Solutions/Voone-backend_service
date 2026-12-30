@@ -6,7 +6,8 @@ const NAMES = [
   "STRIPE_PRICE_MONTHLY",
   "STRIPE_PRICE_YEARLY",
   "STRIPE_TAX_RATE_ES_21",
-  "STRIPE_PORTAL_CONFIGURATION"
+  "STRIPE_PORTAL_CONFIGURATION",
+  "STRIPE_PORTAL_CONFIGURATION_CUSTOM"
 ] as const;
 
 const FULL = {
@@ -66,7 +67,9 @@ describe("billing configuration", () => {
   });
 
   it("stays off when any required value is missing", async () => {
-    for (const name of NAMES.filter((n) => n !== "STRIPE_PORTAL_CONFIGURATION")) {
+    for (const name of NAMES.filter(
+      (n) => n !== "STRIPE_PORTAL_CONFIGURATION" && n !== "STRIPE_PORTAL_CONFIGURATION_CUSTOM"
+    )) {
       const { settings } = await load(without(name));
 
       expect(settings, name).toBeNull();
@@ -77,6 +80,18 @@ describe("billing configuration", () => {
     const { settings } = await load(without("STRIPE_PORTAL_CONFIGURATION"));
 
     expect(settings?.portalConfigurationId).toBeUndefined();
+  });
+
+  it("reads the optional custom portal configuration, and is on without it", async () => {
+    const custom = await load({ ...FULL, STRIPE_PORTAL_CONFIGURATION_CUSTOM: "bpc_custom" });
+    const none = await load(FULL);
+
+    expect(custom.settings?.portalConfigurationCustomId).toBe("bpc_custom");
+    expect(none.settings).not.toBeNull();
+    expect(none.settings?.portalConfigurationCustomId).toBeUndefined();
+    await expect(
+      load({ ...FULL, STRIPE_PORTAL_CONFIGURATION_CUSTOM: "price_wrong" })
+    ).rejects.toThrow();
   });
 
   it("refuses values that are obviously the wrong kind of id", async () => {

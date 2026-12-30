@@ -235,7 +235,43 @@ const treatmentSummaryFor = (clinic: AdminClinicSummaryInput) => {
   }));
 };
 
-const toAdminClinicSummary = (clinic: AdminClinicSummaryInput) => ({
+type AdminClinicLastPayment = { paidAt: string; amountCents: number; currency: string };
+
+/**
+ * The newest ClinicPayment of each given clinic, in ONE query (distinct on clinicId, newest first),
+ * keyed by clinic id. Clinics with no payment (sandbox twins included) are simply absent.
+ */
+const loadLastPayments = async (
+  clinicIds: string[]
+): Promise<Map<string, AdminClinicLastPayment>> => {
+  if (clinicIds.length === 0) return new Map();
+
+  const payments = await prisma.clinicPayment.findMany({
+    where: { clinicId: { in: clinicIds } },
+    orderBy: [{ clinicId: "asc" }, { paidAt: "desc" }],
+    distinct: ["clinicId"],
+    select: { clinicId: true, paidAt: true, amountPaidCents: true, currency: true }
+  });
+
+  return new Map(
+    payments.map((payment) => [
+      payment.clinicId,
+      {
+        paidAt: payment.paidAt.toISOString(),
+        amountCents: payment.amountPaidCents,
+        currency: payment.currency
+      }
+    ])
+  );
+};
+
+const lastPaymentFor = async (clinicId: string): Promise<AdminClinicLastPayment | null> =>
+  (await loadLastPayments([clinicId])).get(clinicId) ?? null;
+
+const toAdminClinicSummary = (
+  clinic: AdminClinicSummaryInput,
+  lastPayment: AdminClinicLastPayment | null = null
+) => ({
   id: clinic.id,
   slug: clinic.slug,
   name: clinic.name,
@@ -268,6 +304,8 @@ const toAdminClinicSummary = (clinic: AdminClinicSummaryInput) => ({
     ? !hasOwnLogo(clinic.template, config.VOONE_DEFAULT_LOGO_URL) ||
       usesBorrowedImages(clinic.template)
     : true,
+  // Newest paid invoice (IVA included), or null when the centre has never paid.
+  lastPayment,
   treatments: treatmentSummaryFor(clinic),
   users: clinic.users.map((user) => ({
     id: user.id,
@@ -564,7 +602,11 @@ adminClinicsRouter.get(
 
     const clinics = await listAdminClinicsSafe(parsed.data);
 
-    res.json(clinics.map(toAdminClinicSummary));
+    const lastPayments = await loadLastPayments(clinics.map((clinic) => clinic.id));
+
+    res.json(
+      clinics.map((clinic) => toAdminClinicSummary(clinic, lastPayments.get(clinic.id) ?? null))
+    );
   })
 );
 
@@ -972,7 +1014,9 @@ adminClinicsRouter.patch(
     const updated = await getAdminClinicSafe(clinic.id);
 
     res.json({
-      ...(updated ? toAdminClinicSummary(updated) : { status: "ok" }),
+      ...(updated
+        ? toAdminClinicSummary(updated, await lastPaymentFor(updated.id))
+        : { status: "ok" }),
       ...(ignoredFields.length > 0 ? { ignoredFields } : {})
     });
   })
@@ -1005,7 +1049,9 @@ adminClinicsRouter.post(
 
     const updated = await getAdminClinicSafe(clinic.id);
 
-    res.json(updated ? toAdminClinicSummary(updated) : { status: "ok" });
+    res.json(
+      updated ? toAdminClinicSummary(updated, await lastPaymentFor(updated.id)) : { status: "ok" }
+    );
   })
 );
 
@@ -1080,7 +1126,7 @@ adminClinicsRouter.get(
       return;
     }
 
-    res.json(toAdminClinicSummary(clinic));
+    res.json(toAdminClinicSummary(clinic, await lastPaymentFor(clinic.id)));
   })
 );
 

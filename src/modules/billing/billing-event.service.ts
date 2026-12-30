@@ -2,6 +2,7 @@ import type { ClinicBilling, Prisma, PrismaClient } from "@prisma/client";
 
 import type { BillingGateway } from "./billing.gateway";
 import type { BillingEvent, SubscriptionSnapshot } from "./billing.types";
+import { recordClinicPayment } from "./clinic-payment";
 
 /**
  * applied: state changed. duplicate: this event id was already handled. stale: older than the
@@ -64,6 +65,12 @@ export class BillingEventService {
         );
 
         return "unmatched";
+      }
+
+      // A payment is a fact, whatever the billing state does with the event: recorded before the
+      // staleness checks below, which only guard the state.
+      if (event.type === "invoice.paid" && event.invoice) {
+        await recordClinicPayment(tx, clinic.id, event.invoice);
       }
 
       // Created if missing without failing when another event creates it first (two first events

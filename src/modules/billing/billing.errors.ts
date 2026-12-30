@@ -19,6 +19,29 @@ export class BillingNotConfiguredError extends AppError {
   }
 }
 
+/** A clinic on its own price needs the portal without plan switching, and none is configured. */
+export class PortalNotConfiguredError extends AppError {
+  constructor() {
+    super("El portal de facturación para precios personalizados no está configurado.", {
+      statusCode: 503,
+      code: "BILLING_PORTAL_NOT_CONFIGURED",
+      expose: true,
+      logged: true
+    });
+  }
+}
+
+/** A custom price that is not a positive whole number of cents. */
+export class InvalidPriceError extends AppError {
+  constructor() {
+    super("El precio debe ser un importe positivo en céntimos, sin decimales.", {
+      statusCode: 400,
+      code: "BILLING_INVALID_PRICE",
+      expose: true
+    });
+  }
+}
+
 /** A webhook whose signature did not verify. Never exposes why. */
 export class BillingSignatureError extends AppError {
   constructor(cause?: unknown) {
@@ -65,6 +88,20 @@ export class NoSubscriptionError extends AppError {
       expose: true,
       logged: true
     });
+  }
+}
+
+/**
+ * The live subscription is on another billing interval than the one billing has on record (a plan
+ * switch in the portal whose webhook has not arrived yet), or Stripe's interval cannot be read.
+ * Changing a price's interval in Stripe restarts the cycle and invoices at once, so nothing is sent.
+ */
+export class IntervalMismatchError extends AppError {
+  constructor() {
+    super(
+      "La suscripción está en otra periodicidad que la registrada. Espera unos minutos a que se actualice y vuelve a intentarlo.",
+      { statusCode: 409, code: "BILLING_INTERVAL_MISMATCH", expose: true, logged: true }
+    );
   }
 }
 

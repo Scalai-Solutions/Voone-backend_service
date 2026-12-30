@@ -231,6 +231,15 @@ const envSchema = z.object({
       .regex(/^bpc_/, "STRIPE_PORTAL_CONFIGURATION must be a portal configuration id")
       .optional()
   ),
+  // The portal configuration for a clinic on its own price: the same options without plan
+  // switching. Needed only once a clinic has a custom amount.
+  STRIPE_PORTAL_CONFIGURATION_CUSTOM: z.preprocess(
+    blankIsUnset,
+    z
+      .string()
+      .regex(/^bpc_/, "STRIPE_PORTAL_CONFIGURATION_CUSTOM must be a portal configuration id")
+      .optional()
+  ),
 
   // "Modo prueba": the sandbox twin of a clinic. Off unless SANDBOX_ENABLED is exactly "true", so
   // shipping the code changes no clinic. SANDBOX_CLINIC_IDS is an optional comma-separated

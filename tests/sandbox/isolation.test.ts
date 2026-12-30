@@ -766,7 +766,8 @@ const CLINIC_TABLES = [
   "changeRequest",
   "clinicBilling",
   "reviewFeedback",
-  "billingInvite"
+  "billingInvite",
+  "clinicPayment"
 ] as const;
 const MEMBER_TABLES = [
   "walletObject",
@@ -1147,6 +1148,7 @@ const cleanClinics = async (ids: string[]): Promise<void> => {
   await db.clinicTreatment.deleteMany({ where });
   await db.bonoPlan.deleteMany({ where });
   await db.billingInvite.deleteMany({ where });
+  await db.clinicPayment.deleteMany({ where });
   await db.clinicBilling.deleteMany({ where });
   await db.passwordSetupToken.deleteMany({ where: { user: where } });
   await db.user.deleteMany({ where });

@@ -300,7 +300,9 @@ describe("platform figures with a test member present", () => {
       spentCents: 10_000,
       referrals: 1,
       communicationsSent: 1,
-      fiveStarGoogleClicks: 1
+      fiveStarGoogleClicks: 1,
+      lastPaymentAt: null,
+      collectedTotalCents: 0
     });
     expect(after.metrics.money.averagePerMemberCents).toBe(
       Math.round(after.metrics.money.spentTotalCents / after.metrics.members.total)

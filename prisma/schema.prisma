@@ -100,6 +100,7 @@ model Clinic {
   memberSavings         MemberSaving[]
   billing               ClinicBilling?
   billingInvites        BillingInvite[]
+  payments              ClinicPayment[]
   reviewFeedback        ReviewFeedback[]
 }
 
@@ -1400,6 +1401,9 @@ model ClinicBilling {
   pastDueSince         DateTime?
   /// Admin-set date from which a clinic that was already live must pay.
   billingStartsAt      DateTime?
+  /// Admin-set price for this clinic, in cents before IVA. Null means the standard Stripe price.
+  customMonthlyCents   Int?
+  customYearlyCents    Int?
   /// Orders events, so an old event never overwrites a newer state.
   lastStripeEventAt    DateTime?
   createdAt            DateTime         @default(now())
@@ -1426,4 +1430,25 @@ model BillingInvite {
   createdAt          DateTime  @default(now())
 
   @@index([clinicId, createdAt])
+}
+
+/// A paid Stripe invoice, stored when invoice.paid is applied. Amounts are integer cents; the
+/// amount paid includes IVA and tax is the IVA part, so the net is amountPaidCents - taxCents.
+model ClinicPayment {
+  id               String    @id @default(uuid())
+  clinicId         String
+  clinic           Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  stripeInvoiceId  String    @unique
+  invoiceNumber    String?
+  amountPaidCents  Int
+  taxCents         Int
+  currency         String    @default("eur")
+  paidAt           DateTime
+  periodStart      DateTime?
+  periodEnd        DateTime?
+  hostedInvoiceUrl String?
+  createdAt        DateTime  @default(now())
+
+  @@index([clinicId, paidAt])
+  @@index([paidAt])
 }

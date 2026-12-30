@@ -128,6 +128,7 @@ export default defineRailway(() => {
       STRIPE_PRICE_YEARLY: preserve(),
       STRIPE_TAX_RATE_ES_21: preserve(),
       STRIPE_PORTAL_CONFIGURATION: preserve(),
+      STRIPE_PORTAL_CONFIGURATION_CUSTOM: preserve(),
 
       // --- Image hosting (Bunny) ---
       // The access key is a secret. Unset, clinic and card image uploads stop working.

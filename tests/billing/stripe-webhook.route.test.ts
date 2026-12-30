@@ -37,7 +37,10 @@ let eventNumber = 0;
 const api: StripeApi = {
   checkout: { sessions: { create: async () => ({ url: "x" }) } },
   billingPortal: { sessions: { create: async () => ({ url: "x" }) } },
+  prices: { retrieve: async () => ({}) },
+  invoices: { list: async () => ({ data: [], has_more: false }) },
   subscriptions: {
+    update: async () => ({}),
     retrieve: async () => {
       if (retrieveFails) throw new Error("Stripe is down");
 

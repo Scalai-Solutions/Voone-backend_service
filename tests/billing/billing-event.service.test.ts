@@ -2,7 +2,7 @@ import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { BillingEventService } from "../../src/modules/billing/billing-event.service";
-import type { BillingEvent } from "../../src/modules/billing/billing.types";
+import type { BillingEvent, PaidInvoice } from "../../src/modules/billing/billing.types";
 import { FakeGateway, subscription } from "./fake-gateway";
 
 const db = new PrismaClient();
@@ -39,8 +39,24 @@ const invoice = (
     type,
     customerId: "cus_1",
     subscriptionId: "sub_1",
+    ...(type === "invoice.paid" ? { invoice: null } : {}),
     ...over
   }) as BillingEvent;
+
+const paidInvoice = (over: Partial<PaidInvoice> = {}): PaidInvoice => ({
+  invoiceId: "in_1",
+  number: "VOO-0001",
+  amountPaidCents: 5929,
+  taxCents: 1029,
+  currency: "eur",
+  paidAt: at(5),
+  periodStart: new Date("2026-12-10T00:00:00.000Z"),
+  periodEnd: new Date("2027-01-10T00:00:00.000Z"),
+  hostedInvoiceUrl: "https://invoice.stripe.test/in_1",
+  ...over
+});
+
+const payments = () => db.clinicPayment.findMany({ where: { clinicId } });
 
 const row = () => db.clinicBilling.findUnique({ where: { clinicId } });
 
@@ -315,5 +331,103 @@ describe("events it cannot place", () => {
 
     expect(await service.apply(event)).toBe("ignored");
     expect(await service.apply(event)).toBe("duplicate");
+  });
+});
+
+describe("recording payments", () => {
+  it("invoice.paid stores a ClinicPayment", async () => {
+    await service.apply(checkout());
+    await service.apply(invoice("invoice.paid", 5, { invoice: paidInvoice() }));
+
+    const stored = await payments();
+
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      clinicId,
+      stripeInvoiceId: "in_1",
+      invoiceNumber: "VOO-0001",
+      amountPaidCents: 5929,
+      taxCents: 1029,
+      currency: "eur",
+      paidAt: at(5),
+      periodStart: new Date("2026-12-10T00:00:00.000Z"),
+      periodEnd: new Date("2027-01-10T00:00:00.000Z"),
+      hostedInvoiceUrl: "https://invoice.stripe.test/in_1"
+    });
+  });
+
+  it("the same invoice twice stores one row", async () => {
+    await service.apply(checkout());
+    await service.apply(invoice("invoice.paid", 5, { invoice: paidInvoice() }));
+    await service.apply(invoice("invoice.paid", 6, { invoice: paidInvoice() }));
+
+    expect(await payments()).toHaveLength(1);
+  });
+
+  it("fills fields that were empty on a repeat, and changes nothing else", async () => {
+    await service.apply(
+      invoice("invoice.paid", 5, {
+        invoice: paidInvoice({ number: null, hostedInvoiceUrl: null, periodStart: null })
+      })
+    );
+    await service.apply(
+      invoice("invoice.paid", 6, { invoice: paidInvoice({ amountPaidCents: 1 }) })
+    );
+
+    const [stored] = await payments();
+
+    expect(await payments()).toHaveLength(1);
+    expect(stored).toMatchObject({
+      invoiceNumber: "VOO-0001",
+      hostedInvoiceUrl: "https://invoice.stripe.test/in_1",
+      periodStart: new Date("2026-12-10T00:00:00.000Z"),
+      amountPaidCents: 5929
+    });
+  });
+
+  it("an invoice with amount 0 stores nothing", async () => {
+    await service.apply(checkout());
+    await service.apply(invoice("invoice.paid", 5, { invoice: null }));
+
+    expect(await payments()).toHaveLength(0);
+  });
+
+  it("invoice.paid before checkout.completed still records the payment", async () => {
+    expect(await service.apply(invoice("invoice.paid", 5, { invoice: paidInvoice() }))).toBe(
+      "applied"
+    );
+
+    expect(await payments()).toHaveLength(1);
+  });
+
+  it("a payment is recorded even when the event is older than the billing state", async () => {
+    await service.apply(checkout({ createdAt: at(60) }));
+
+    const result = await service.apply(invoice("invoice.paid", 30, { invoice: paidInvoice() }));
+
+    expect(result).toBe("stale");
+    expect(await payments()).toHaveLength(1);
+  });
+
+  it("a payment is recorded even when the invoice is of a replaced subscription", async () => {
+    await service.apply(checkout());
+    gateway.subscriptions.set("sub_old", subscription({ id: "sub_old", clinicId }));
+
+    const result = await service.apply(
+      invoice("invoice.paid", 30, { subscriptionId: "sub_old", invoice: paidInvoice() })
+    );
+
+    expect(result).toBe("stale");
+    expect(await payments()).toHaveLength(1);
+    expect((await row())?.stripeSubscriptionId).toBe("sub_1");
+  });
+
+  it("an unmatched invoice stores nothing", async () => {
+    gateway.subscriptions.set("sub_1", subscription({ clinicId: "no-such-clinic" }));
+
+    const result = await service.apply(invoice("invoice.paid", 5, { invoice: paidInvoice() }));
+
+    expect(result).toBe("unmatched");
+    expect(await db.clinicPayment.count({ where: { stripeInvoiceId: "in_1" } })).toBe(0);
   });
 });
