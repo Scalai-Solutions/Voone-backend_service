@@ -300,12 +300,12 @@ const toAdminClinicSummary = (
   // True when the card shows no logo of the centre's own (none, the Voone default or a
   // borrowed image) or still carries a borrowed hero or dark-logo image, so staff can find
   // the clinics that still need one. A centre with no card has no logo either.
-  // Newest paid invoice (IVA included), or null when the centre has never paid.
-  lastPayment,
   usesDefaultLogo: clinic.template
     ? !hasOwnLogo(clinic.template, config.VOONE_DEFAULT_LOGO_URL) ||
       usesBorrowedImages(clinic.template)
     : true,
+  // Newest paid invoice (IVA included), or null when the centre has never paid.
+  lastPayment,
   treatments: treatmentSummaryFor(clinic),
   users: clinic.users.map((user) => ({
     id: user.id,

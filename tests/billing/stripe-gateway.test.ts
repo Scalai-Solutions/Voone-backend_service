@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   BillingEventUnreadableError,
   BillingSignatureError,
+  IntervalMismatchError,
   PortalNotConfiguredError
 } from "../../src/modules/billing/billing.errors";
 import { StripeGateway } from "../../src/modules/billing/stripe.gateway";
@@ -670,27 +671,38 @@ describe("StripeGateway.getGlobalPrices", () => {
 });
 
 describe("StripeGateway.updateSubscriptionPrice", () => {
-  const subscriptions = { sub_1: { id: "sub_1", items: { data: [{ id: "si_1" }] } } };
+  const live = (interval: unknown) => ({
+    id: "sub_1",
+    items: {
+      data: [{ id: "si_1", price: interval === undefined ? {} : { recurring: { interval } } }]
+    }
+  });
 
   it("updateSubscriptionPrice with an amount sends price_data and proration_behavior none; with null sends the global price id", async () => {
-    const { api, calls } = recordingApi({ prices: GLOBAL_PRICES, subscriptions });
+    const { api, calls } = recordingApi({
+      prices: GLOBAL_PRICES,
+      subscriptions: {
+        sub_m: { ...live("month"), id: "sub_m" },
+        sub_y: { ...live("year"), id: "sub_y" }
+      }
+    });
     const gw = new StripeGateway(SETTINGS, api as never);
 
     await gw.updateSubscriptionPrice({
-      subscriptionId: "sub_1",
+      subscriptionId: "sub_m",
       interval: "MONTH",
       amountCents: 3900
     });
     await gw.updateSubscriptionPrice({
-      subscriptionId: "sub_1",
+      subscriptionId: "sub_y",
       interval: "YEAR",
       amountCents: null
     });
 
-    expect(calls.subscriptionRetrieves).toEqual(["sub_1", "sub_1"]);
+    expect(calls.subscriptionRetrieves).toEqual(["sub_m", "sub_y"]);
     expect(calls.subscriptionUpdates).toEqual([
       {
-        id: "sub_1",
+        id: "sub_m",
         params: {
           items: [
             {
@@ -708,7 +720,7 @@ describe("StripeGateway.updateSubscriptionPrice", () => {
         }
       },
       {
-        id: "sub_1",
+        id: "sub_y",
         params: {
           items: [{ id: "si_1", price: "price_year", tax_rates: ["txr_iva21"] }],
           proration_behavior: "none"
@@ -732,6 +744,44 @@ describe("StripeGateway.updateSubscriptionPrice", () => {
     ).rejects.toThrow(/suscripci/);
     expect(calls.subscriptionUpdates).toEqual([]);
   });
+
+  it("refuses, changing nothing, when the live subscription is on another interval than the one asked", async () => {
+    const { api, calls } = recordingApi({
+      prices: GLOBAL_PRICES,
+      subscriptions: { sub_1: live("year") }
+    });
+
+    await expect(
+      new StripeGateway(SETTINGS, api as never).updateSubscriptionPrice({
+        subscriptionId: "sub_1",
+        interval: "MONTH",
+        amountCents: 3900
+      })
+    ).rejects.toThrow(IntervalMismatchError);
+    expect(calls.subscriptionUpdates).toEqual([]);
+  });
+
+  it.each([
+    ["no recurring interval", undefined],
+    ["an interval it does not know", "week"]
+  ])(
+    "refuses, changing nothing, when the live interval is unreadable (%s)",
+    async (_name, interval) => {
+      const { api, calls } = recordingApi({
+        prices: GLOBAL_PRICES,
+        subscriptions: { sub_1: live(interval) }
+      });
+
+      await expect(
+        new StripeGateway(SETTINGS, api as never).updateSubscriptionPrice({
+          subscriptionId: "sub_1",
+          interval: "MONTH",
+          amountCents: null
+        })
+      ).rejects.toThrow(IntervalMismatchError);
+      expect(calls.subscriptionUpdates).toEqual([]);
+    }
+  );
 });
 
 describe("StripeGateway.listPaidInvoices", () => {

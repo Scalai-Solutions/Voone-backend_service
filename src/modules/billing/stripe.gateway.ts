@@ -5,6 +5,7 @@ import type { BillingSettings } from "./billing.config";
 import {
   BillingEventUnreadableError,
   BillingSignatureError,
+  IntervalMismatchError,
   PortalNotConfiguredError
 } from "./billing.errors";
 import type { BillingGateway } from "./billing.gateway";
@@ -298,10 +299,18 @@ export class StripeGateway implements BillingGateway {
     amountCents: number | null;
   }): Promise<void> {
     const subscription = await this.api.subscriptions.retrieve(input.subscriptionId);
-    const itemId = isRaw(subscription) ? text(firstOf(subscription.items).id) : undefined;
+    const item = isRaw(subscription) ? firstOf(subscription.items) : {};
+    const itemId = text(item.id);
 
     if (!itemId)
       throw new Error("Stripe devolvió una suscripción sin ningún elemento que cambiar.");
+
+    // A price on another interval restarts the cycle and invoices now, whatever the proration
+    // setting says. The stored interval can lag a portal plan switch, so the live one decides.
+    const liveInterval =
+      isRaw(item.price) && isRaw(item.price.recurring) ? item.price.recurring.interval : undefined;
+
+    if (liveInterval !== STRIPE_INTERVAL[input.interval]) throw new IntervalMismatchError();
 
     const price: Stripe.SubscriptionUpdateParams.Item =
       input.amountCents === null

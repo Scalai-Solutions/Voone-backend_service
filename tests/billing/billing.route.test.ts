@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { errorHandler } from "../../src/common/middleware/error-handler";
 import { findClinicBySlug } from "../../src/modules/clinics/clinic.service";
+import { IntervalMismatchError } from "../../src/modules/billing/billing.errors";
 import { BillingService } from "../../src/modules/billing/billing.service";
 import { PrismaBillingGuard } from "../../src/modules/billing/billing.guard";
 import { assertNotSandbox } from "../../src/modules/sandbox/sandbox.guard";
@@ -34,9 +35,14 @@ const clean = async () => {
 };
 
 const start = async (
-  options: { billingOn?: boolean; staffKey?: string; inviteLimit?: number } = {}
+  options: {
+    billingOn?: boolean;
+    staffKey?: string;
+    inviteLimit?: number;
+    priceLimit?: number;
+  } = {}
 ): Promise<string> => {
-  const { billingOn = true, staffKey, inviteLimit } = options;
+  const { billingOn = true, staffKey, inviteLimit, priceLimit } = options;
   const guard = new PrismaBillingGuard(db);
   const service = billingOn
     ? new BillingService(db, gateway, guard, { frontendUrl: FRONTEND })
@@ -54,7 +60,8 @@ const start = async (
       assertNotSandbox: (id) => assertNotSandbox(db, id),
       staffKey,
       failClosed: false,
-      inviteRateLimit: inviteLimit
+      inviteRateLimit: inviteLimit,
+      priceRateLimit: priceLimit
     })
   );
   app.use(errorHandler);
@@ -491,6 +498,21 @@ describe("POST /admin/clinics/:clinicId/billing/prices/apply", () => {
     expect(gateway.subscriptionPriceUpdates).toHaveLength(0);
   });
 
+  it("answers 409 BILLING_INTERVAL_MISMATCH with the Spanish message when the live interval differs", async () => {
+    await db.clinicBilling.create({
+      data: { clinicId, status: "ACTIVE", interval: "MONTH", stripeSubscriptionId: "sub_9" }
+    });
+    gateway.updateSubscriptionPrice = async () => {
+      throw new IntervalMismatchError();
+    };
+    const base = await start();
+    const { status, body } = await call(base, "POST", path(), ADMIN);
+
+    expect(status).toBe(409);
+    expect(body.code).toBe("BILLING_INTERVAL_MISMATCH");
+    expect(body.message).toMatch(/periodicidad/);
+  });
+
   it("answers 409 when the clinic has no subscription", async () => {
     const base = await start();
 
@@ -592,7 +614,7 @@ describe("GET /billing/invites/:token/prices", () => {
   });
 
   it("is rate limited per link", async () => {
-    const base = await start({ inviteLimit: 2 });
+    const base = await start({ priceLimit: 2 });
     const statuses: number[] = [];
 
     for (let i = 0; i < 4; i += 1) {
@@ -600,6 +622,27 @@ describe("GET /billing/invites/:token/prices", () => {
     }
 
     expect(statuses).toEqual([404, 404, 429, 429]);
+  });
+
+  it("is not blocked when the checkout limit for the same link is used up", async () => {
+    const base = await start({ inviteLimit: 1 });
+    const checkout = () => call(base, "GET", "/billing/invites/guess-one?interval=month");
+
+    expect((await checkout()).status).toBe(404);
+    expect((await checkout()).status).toBe(429);
+
+    expect((await call(base, "GET", "/billing/invites/guess-one/prices")).status).toBe(404);
+  });
+
+  it("allows far more than the ten checkout attempts by default", async () => {
+    const base = await start();
+    const statuses = new Set<number>();
+
+    for (let i = 0; i < 15; i += 1) {
+      statuses.add((await call(base, "GET", "/billing/invites/guess-one/prices")).status);
+    }
+
+    expect([...statuses]).toEqual([404]);
   });
 });
 

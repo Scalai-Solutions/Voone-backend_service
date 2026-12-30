@@ -16,6 +16,8 @@ const INVITE_DAYS = 14;
 const DAY = 24 * 60 * 60 * 1000;
 
 const GLOBAL_PRICES_TTL = 10 * 60 * 1000;
+/** How long a page waits for Stripe's standard prices before showing what it has. The SDK's own limit is 80 s. */
+const GLOBAL_PRICES_TIMEOUT = 2500;
 const ADMIN_PAYMENTS = 12;
 /** The largest amount a Postgres integer column holds. */
 const MAX_CENTS = 2_147_483_647;
@@ -51,6 +53,8 @@ export interface BillingServiceOptions {
   now?: () => Date;
   /** Where a Stripe read that failed is reported. Defaults to the console. */
   warn?: (message: string) => void;
+  /** How long to wait for Stripe's standard prices before giving up on them. Defaults to 2.5 s. */
+  globalPricesTimeoutMs?: number;
 }
 
 /**
@@ -148,7 +152,7 @@ export class BillingService {
     return { MONTH: view.MONTH.effectiveCents, YEAR: view.YEAR.effectiveCents };
   }
 
-  /** The standard prices from Stripe, kept for 10 minutes. A failed read is not kept and returns null. */
+  /** The standard prices from Stripe, kept for 10 minutes. A failed or slow read is not kept and returns null. */
   private async globalPrices(): Promise<GlobalPrices | null> {
     const nowMs = this.now().getTime();
 
@@ -156,8 +160,16 @@ export class BillingService {
       return this.globalPricesCache.prices;
     }
 
+    let timer: NodeJS.Timeout | undefined;
+
     try {
-      const prices = await this.gateway.getGlobalPrices();
+      const timeoutMs = this.options.globalPricesTimeoutMs ?? GLOBAL_PRICES_TIMEOUT;
+      const prices = await Promise.race([
+        this.gateway.getGlobalPrices(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`no answer after ${timeoutMs} ms`)), timeoutMs);
+        })
+      ]);
 
       this.globalPricesCache = { prices, at: nowMs };
 
@@ -170,6 +182,8 @@ export class BillingService {
       );
 
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

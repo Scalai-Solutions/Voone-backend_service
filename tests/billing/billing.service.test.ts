@@ -477,6 +477,28 @@ describe("custom prices", () => {
     });
   });
 
+  it("gives up on a Stripe read that never answers, falling back like any failure", async () => {
+    await makeBilling({ customMonthlyCents: 3000 });
+    const warnings: string[] = [];
+    const bounded = new BillingService(db, gateway, guard, {
+      frontendUrl: FRONTEND,
+      globalPricesTimeoutMs: 20,
+      warn: (message) => warnings.push(message)
+    });
+
+    gateway.getGlobalPrices = () => new Promise(() => undefined);
+
+    expect(await bounded.effectivePrices(clinicId)).toEqual({
+      MONTH: { globalCents: null, customCents: 3000, effectiveCents: 3000 },
+      YEAR: { globalCents: null, customCents: null, effectiveCents: null }
+    });
+    expect(warnings).toHaveLength(1);
+
+    // Nothing was cached, so the next request reads again and recovers.
+    gateway.getGlobalPrices = async () => gateway.globalPrices;
+    expect((await bounded.effectivePrices(clinicId)).YEAR.globalCents).toBe(49000);
+  });
+
   it("caches the global prices for 10 minutes and never caches a failed read", async () => {
     let clock = NOW;
     const cached = new BillingService(db, gateway, guard, {

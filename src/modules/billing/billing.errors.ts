@@ -91,6 +91,20 @@ export class NoSubscriptionError extends AppError {
   }
 }
 
+/**
+ * The live subscription is on another billing interval than the one billing has on record (a plan
+ * switch in the portal whose webhook has not arrived yet), or Stripe's interval cannot be read.
+ * Changing a price's interval in Stripe restarts the cycle and invoices at once, so nothing is sent.
+ */
+export class IntervalMismatchError extends AppError {
+  constructor() {
+    super(
+      "La suscripción está en otra periodicidad que la registrada. Espera unos minutos a que se actualice y vuelve a intentarlo.",
+      { statusCode: 409, code: "BILLING_INTERVAL_MISMATCH", expose: true, logged: true }
+    );
+  }
+}
+
 /** The caller's role may not do this. Billing writes are for Voone admins; the portal is for owners. */
 export class BillingForbiddenError extends AppError {
   constructor(message = "No tienes permiso para gestionar la facturación.") {

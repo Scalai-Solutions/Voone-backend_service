@@ -28,6 +28,8 @@ export interface BillingRouterDeps {
   failClosed?: boolean;
   /** Checkout requests per payment link per ten minutes. */
   inviteRateLimit?: number;
+  /** Attempts per link per 10 minutes on the public prices route. Defaults to 60. */
+  priceRateLimit?: number;
 }
 
 const roleHeader = (req: Request, name: string): string =>
@@ -86,6 +88,14 @@ export const createBillingRouter = (deps: BillingRouterDeps): Router => {
     // Per link, not per address: behind the frontend every visitor arrives from the same server
     // address, so a per-address bucket would be shared by every clinic.
     limit: deps.inviteRateLimit ?? 10,
+    windowMs: 10 * 60 * 1000,
+    key: (req) => req.params.token
+  });
+
+  // Its own bucket: the payment page reads prices on every visit, and a visitor who has used up the
+  // checkout attempts must still see the amounts. Looser, since it only reads two numbers.
+  const priceLimiter = createFixedWindowLimiter({
+    limit: deps.priceRateLimit ?? 60,
     windowMs: 10 * 60 * 1000,
     key: (req) => req.params.token
   });
@@ -255,11 +265,11 @@ export const createBillingRouter = (deps: BillingRouterDeps): Router => {
     })
   );
 
-  // Public, same credential and limiter as the checkout route. Base amounts in cents, before IVA,
-  // and nothing else about the clinic.
+  // Public, same credential as the checkout route but its own, looser limiter. Base amounts in
+  // cents, before IVA, and nothing else about the clinic.
   router.get(
     "/billing/invites/:token/prices",
-    inviteLimiter,
+    priceLimiter,
     asyncHandler(async (req, res) => {
       res.json(await serviceOrThrow().invitePrices(req.params.token));
     })
