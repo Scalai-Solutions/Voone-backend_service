@@ -217,6 +217,9 @@ export class StripeGateway implements BillingGateway {
       // The shortest Stripe allows. An abandoned session cannot be paid later, which keeps one
       // clinic from ending up with two subscriptions from two old tabs.
       expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
+      // Euros only. Left on, Stripe shows a visitor from another country the price converted into
+      // their own currency, with a conversion fee on top, which is not what a Spanish clinic is quoted.
+      adaptive_pricing: { enabled: false },
       locale: "es",
       success_url: input.successUrl,
       cancel_url: input.cancelUrl
